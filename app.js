@@ -1,8 +1,8 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js";
 import { getDatabase, ref, set, get, child, update, onValue, runTransaction, push } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-database.js";
-import { MiniGameManager, sfx } from "./minigames.js?v=6.3.0";
+import { MiniGameManager, sfx } from "./minigames.js?v=7.0.0";
 
-const APP_VERSION = "6.3.0";
+const APP_VERSION = "7.0.0";
 const SAVE_INTERVAL_MS = 5000;
 const HEARTBEAT_MS = 30000;
 const ONLINE_THRESHOLD_MS = 5 * 60 * 1000;
@@ -165,6 +165,7 @@ function getPlotSupplyState(plot, ownedData) {
     const autoSupplierPlotId = (ownedData.autoSupplierPlotId !== undefined && ownedData.autoSupplierPlotId !== null && ownedData.autoSupplierPlotId !== "")
         ? Number(ownedData.autoSupplierPlotId)
         : null;
+    const autoSellForWage = ownedData.autoSellForWage !== undefined ? Boolean(ownedData.autoSellForWage) : true;
     const supplyLabel = ZONE_SUPPLY_NAMES[plot.zone] || "📦 Сировина і товари";
 
     return {
@@ -187,6 +188,7 @@ function getPlotSupplyState(plot, ownedData) {
         autoRestock,
         autoRestockMode,
         autoSupplierPlotId,
+        autoSellForWage,
         supplyLabel
     };
 }
@@ -449,7 +451,7 @@ const DEFAULT_CITY_TAX_POLICY = {
     updatedBy: "Міська рада Ковеля"
 };
 
-// ===== СИСТЕМА МІСЬКОЇ РАДИ, ВИБОРІВ МЕРА ТА МІСЬКОЇ КАЗНИ (v6.3.0) =====
+// ===== СИСТЕМА МІСЬКОЇ РАДИ, ВИБОРІВ МЕРА ТА МІСЬКОЇ КАЗНИ (v7.0.0) =====
 const ELECTION_DURATION_MS = 24 * 60 * 60 * 1000;      // 24 години на подачу заявок і голосування
 const MAYOR_TERM_MS = 14 * 24 * 60 * 60 * 1000;        // 14 днів (2 тижні) каденція мера
 const MAYOR_MIN_CAPITAL = 25000;                       // Мінімальний капітал (гаманець + депозит) для балотування
@@ -3188,18 +3190,34 @@ async function doPrivateOrderStepWork(plotId) {
                 // У Промзоні на зміні гроші з повітря НЕ генеруються: завод платить ЗП і сировину з Каси, а заробляє при продажі готової продукції!
                 const autoSupply = usedFromStock ? 0 : txFin.unitSupplyCost;
                 const maxFin = getFinishedGoodsMaxCapacity(cur.building);
-                const curFin = cur.finishedStock !== undefined ? Math.max(0, Math.floor(Number(cur.finishedStock) || 0)) : 24;
+                let curFin = cur.finishedStock !== undefined ? Math.max(0, Math.floor(Number(cur.finishedStock) || 0)) : 24;
                 const prodUnits = txFin.producedWholeUnits || 2;
-                const canStore = Math.min(Math.max(0, maxFin - curFin), prodUnits);
-                const overflowUnits = Math.max(0, prodUnits - canStore);
-                const overflowPayout = overflowUnits * supLive.govUnitPrice;
-                if (treasury + overflowPayout < activeWage + autoSupply) {
+                let totalFin = curFin + prodUnits;
+                let autoSoldUnits = 0;
+                if (totalFin > maxFin) {
+                    autoSoldUnits += (totalFin - maxFin);
+                    totalFin = maxFin;
+                }
+                let cashAfterAuto = treasury + (autoSoldUnits * supLive.govUnitPrice);
+                // Якщо увімкнено Автопродаж на ЗП і в Касі не вистачає — автоматично продаємо мінімум готової продукції на Держзамовлення!
+                if (supLive.autoSellForWage && cashAfterAuto < activeWage + autoSupply && totalFin > 0 && supLive.govUnitPrice > 0) {
+                    const deficit = (activeWage + autoSupply) - cashAfterAuto;
+                    const needSell = Math.min(totalFin, Math.ceil(deficit / supLive.govUnitPrice));
+                    totalFin -= needSell;
+                    autoSoldUnits += needSell;
+                    cashAfterAuto += needSell * supLive.govUnitPrice;
+                }
+                if (cashAfterAuto < activeWage + autoSupply) {
                     noCashInTreasury = true;
                     return;
                 }
-                cur.finishedStock = curFin + canStore;
+                cur.finishedStock = totalFin;
+                if (autoSoldUnits > 0) {
+                    cur.b2bSoldUnits = (Number(cur.b2bSoldUnits) || 0) + autoSoldUnits;
+                    cur.b2bEarnedTotal = (Number(cur.b2bEarnedTotal) || 0) + (autoSoldUnits * supLive.govUnitPrice);
+                }
                 taxPaidThisOrder = 0;
-                orderCashInflow = overflowPayout - autoSupply;
+                orderCashInflow = (autoSoldUnits * supLive.govUnitPrice) - autoSupply;
             } else {
                 // Житлова та Комерційна: покупець платить у Касу чек, з нього мінус податок і автозакупівля (якщо склад порожній)
                 orderCashInflow = usedFromStock
@@ -3553,13 +3571,24 @@ async function processOwnerBotWorkers(forceImmediate = false) {
                         if (p.zone === "industrial") {
                             const autoSupply = usedFromStock ? 0 : txFin.unitSupplyCost;
                             const prodUnits = txFin.producedWholeUnits || 2;
-                            const canStore = Math.min(Math.max(0, maxFin - curFin), prodUnits);
-                            const overflowUnits = Math.max(0, prodUnits - canStore);
-                            const overflowPayout = overflowUnits * supLive.govUnitPrice;
-                            if (treasury + overflowPayout < activeWage + autoSupply) break;
-                            curFin += canStore;
+                            let nextFin = curFin + prodUnits;
+                            let autoSold = 0;
+                            if (nextFin > maxFin) {
+                                autoSold += (nextFin - maxFin);
+                                nextFin = maxFin;
+                            }
+                            let availCash = treasury + (autoSold * supLive.govUnitPrice);
+                            if (supLive.autoSellForWage && availCash < activeWage + autoSupply && nextFin > 0 && supLive.govUnitPrice > 0) {
+                                const def = (activeWage + autoSupply) - availCash;
+                                const needS = Math.min(nextFin, Math.ceil(def / supLive.govUnitPrice));
+                                nextFin -= needS;
+                                autoSold += needS;
+                                availCash += needS * supLive.govUnitPrice;
+                            }
+                            if (availCash < activeWage + autoSupply) break;
+                            curFin = nextFin;
                             totalProd += prodUnits;
-                            orderCash = overflowPayout - autoSupply;
+                            orderCash = (autoSold * supLive.govUnitPrice) - autoSupply;
                         } else {
                             orderCash = usedFromStock ? Math.max(1, txFin.grossCheck - txFin.taxAmount) : txFin.afterTaxRevenue;
                             if (treasury + orderCash < activeWage) break;
@@ -3742,6 +3771,21 @@ window.setPlotAutoSupplier = async function (plotId, factoryPlotId) {
     } catch (e) {
         showDialog("Помилка", e.message, "⚠️");
     }
+};
+
+window.toggleFactoryAutoSell = async function (plotId) {
+    const p = MAP_PLOTS_BASE.find(x => x.id === Number(plotId));
+    const owned = getOwnedPlotData(Number(plotId));
+    if (!p || p.zone !== "industrial" || !owned || owned.owner !== currentUser || !owned.building) return;
+    const sup = getPlotSupplyState(p, owned);
+    const nextVal = !sup.autoSellForWage;
+    try {
+        await update(ref(db, `plots/${p.id}`), { autoSellForWage: nextVal });
+        sfx.click();
+        setGameStatus(nextVal
+            ? `🤖 Автопродаж на ЗП для «${p.name}» УВІМКНЕНО (завод сам продасть частину готового товару на Держзамовлення, якщо в Касі забракне на ЗП!).`
+            : `⏸️ Автопродаж на ЗП для «${p.name}» ВИМКНЕНО (тримаєте всю готову продукцію на складі).`);
+    } catch (e) {}
 };
 
 window.togglePlotAutoRestock = async function (plotId) {
@@ -4773,154 +4817,129 @@ function renderOwnerBusinessesHub() {
             const pct = Math.min(100, Math.round((sup.stock / Math.max(1, sup.maxStock)) * 100));
             if (plot.zone === "industrial") {
                 const finPct = Math.min(100, Math.round((sup.finishedStock / Math.max(1, sup.maxFinishedStock)) * 100));
+                const subs = getAutoSupplySubscribersForFactory(plot.id);
+                const subsRows = subs.length
+                    ? subs.map(s => `
+                        <div class="b2b-contract-row">
+                            <div><b>${s.bld ? s.bld.icon + " " + escapeHtml(s.bld.name) : escapeHtml(s.plot.name)}</b> — ${escapeHtml(s.plot.name)} (${escapeHtml(s.owned.owner)})</div>
+                            <div style="font-family:'Courier New',monospace"><b>${s.sup.autoRestockMode === "bulk25" ? "Авто +25" : "Авто"}</b> • Склад: ${s.sup.stock}/${s.sup.maxStock}</div>
+                        </div>
+                    `).join("")
+                    : `<div class="muted">Поки жоден бізнес не прив'язався на автозакупівлю.</div>`;
+
                 compartmentHtml = `
-                    <div class="factory-output-box">
-                        <div class="supply-top-row">
-                            <span style="font-size:12px;color:#004d00"><b>📦 Склад готової продукції на продаж: ${sup.finishedStock} / ${sup.maxFinishedStock} од.</b></span>
-                            <span style="font-size:11px;color:#004080;font-weight:bold">Продано партій: ${formatNumberFull(sup.b2bSoldUnits)} од. (+${formatNumberFull(sup.b2bEarnedTotal)} 💰)</span>
-                        </div>
-                        <div style="font-size:11px;color:#333;line-height:1.4">
-                            Випускається: <b>${escapeHtml(bld.productOutput || "Матеріали та товари")}</b> (${escapeHtml(bld.indType || "Промзона")}).<br>
-                            • Робітники переробляють <b>1 од. сировини ➔ 2–4 од. готової продукції</b> (залежно від вивчених курсів Промзони).<br>
-                            • <b>Власники Житлової та Комерційної зон</b> купують вашу продукцію зі складу прямо в себе в кабінеті, а гроші капають у вашу Касу!<br>
-                            • Якщо гравці зараз офлайн — здайте партію на <b>🏛️ Міське Держзамовлення</b> в 1 клік:
-                        </div>
-                        <div class="supply-bar-wrap" style="height:16px"><div class="output-bar-fill" style="width:${finPct}%"></div></div>
-                        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
-                            <button class="btn success" ${sup.finishedStock <= 0 ? "disabled" : ""} onclick="sellFinishedGoodsToState(${plot.id})" style="min-height:30px;padding:4px 12px;font-size:11px;font-weight:bold">
-                                🏛️ Здати всю готову продукцію (${sup.finishedStock} од.) на Держзамовлення (+${formatNumberFull(sup.govTotalValue)} 💰 у Касу)
+                    <!-- КРОК 1: ПРОДАЖ ГОТОВОЇ ПРОДУКЦІЇ (ЗВІДКИ ЙДУТЬ ГРОШІ В КАСУ ЗАВОДУ) -->
+                    <div class="simple-step-box" style="background:#f2fbf2;border-color:#1e8449">
+                        <div class="simple-step-title" style="color:#0b5e28">
+                            <span>1️⃣ Готова продукція на продаж: ${sup.finishedStock} / ${sup.maxFinishedStock} од.</span>
+                            <button class="btn" onclick="toggleFactoryAutoSell(${plot.id})" style="min-height:24px;min-width:auto;padding:2px 8px;font-size:11px">
+                                ${sup.autoSellForWage ? "🤖 Автопродаж на ЗП: УВІМК." : "⏸️ Автопродаж на ЗП: ВИМК."}
                             </button>
+                        </div>
+                        <div style="color:#333">
+                            Гроші в Касу заводу приходять від продажу цієї продукції: <b>покупцям інших зон</b> або <b>на Держзамовлення (${sup.govUnitPrice} 💰/од.)</b>.
+                        </div>
+                        <div class="supply-bar-wrap" style="height:14px"><div class="output-bar-fill" style="width:${finPct}%"></div></div>
+                        <button class="btn success" ${sup.finishedStock <= 0 ? "disabled" : ""} onclick="sellFinishedGoodsToState(${plot.id})" style="width:100%;min-height:30px;font-size:12px;font-weight:bold">
+                            💰 Продати все (${sup.finishedStock} од.) на Держзамовлення ➔ +${formatNumberFull(sup.govTotalValue)} 💰 у Касу
+                        </button>
+                        <div style="border-top:1px dashed #808080;padding-top:5px;margin-top:2px">
+                            <div style="font-weight:bold;color:#0b5e28;margin-bottom:3px">🤝 Хто поставив ваш завод на автозакупівлю (${subs.length}):</div>
+                            ${subsRows}
                         </div>
                     </div>
 
-                    ${(() => {
-                        const subs = getAutoSupplySubscribersForFactory(plot.id);
-                        const subsRows = subs.length
-                            ? subs.map(s => `
-                                <div class="b2b-contract-row">
-                                    <div>
-                                        <b>${s.bld ? s.bld.icon + " " + escapeHtml(s.bld.name) : escapeHtml(s.plot.name)}</b> — ${escapeHtml(s.plot.name)}
-                                        <span style="color:#555">(власник: <b>${escapeHtml(s.owned.owner)}</b>)</span>
-                                    </div>
-                                    <div style="font-family:'Courier New',monospace;font-size:11px">
-                                        <span style="color:#006400;font-weight:bold">${s.sup.autoRestockMode === "bulk25" ? "📦 Авто-опт (+25)" : "🔄 Авто (з коліс)"}</span>
-                                        • Склад: <b>${s.sup.stock}/${s.sup.maxStock}</b>
-                                    </div>
-                                </div>
-                            `).join("")
-                            : `<div class="muted" style="padding:5px;background:#fff;border:1px dashed #808080">Поки жодне підприємство не підключило ваш завод на автозакупівлю. Власники ${bld.targetZone === "residential" ? "🏡 Житлових" : "🏪 Комерційних"} зон можуть обрати вас у себе у вкладці «📦 Склад»!</div>`;
-                        return `
-                            <div class="b2b-contracts-box">
-                                <div style="font-weight:bold;color:#0b5e28;font-size:12px">
-                                    🤝 Хто поставив ваш завод на автозакупівлю (${subs.length}):
-                                </div>
-                                ${subsRows}
-                            </div>
-                        `;
-                    })()}
-
-                    <div class="supply-box" style="margin:0">
-                        <div class="supply-top-row">
-                            <span style="font-size:12px"><b>${sup.supplyLabel}: ${sup.stock} / ${sup.maxStock} од.</b></span>
-                            <select class="input-field" onchange="setPlotAutoRestockMode(${plot.id}, this.value)" style="max-width:225px;padding:2px 6px;font-size:11px;height:26px" title="Індивідуальний режим автозакупівлі для цього підприємства">
+                    <!-- КРОК 2: ЗАКУПІВЛЯ СИРОВИНИ (З ЧОГО РОБЛЯТЬ ПРОДУКЦІЮ) -->
+                    <div class="simple-step-box">
+                        <div class="simple-step-title">
+                            <span>2️⃣ Сировина для цеху: ${sup.stock} / ${sup.maxStock} од.</span>
+                            <select class="input-field" onchange="setPlotAutoRestockMode(${plot.id}, this.value)" style="max-width:205px;padding:2px 5px;font-size:11px;height:26px">
+                                <option value="bulk25"${sup.autoRestockMode === "bulk25" ? " selected" : ""}>📦 Авто-опт: +25 од. (-12%)</option>
                                 <option value="retail"${sup.autoRestockMode === "retail" ? " selected" : ""}>🔄 Авто: З коліс (роздріб)</option>
-                                <option value="bulk25"${sup.autoRestockMode === "bulk25" ? " selected" : ""}>📦 Авто-опт: +25 од. (-12% з Каси)</option>
-                                <option value="off"${sup.autoRestockMode === "off" ? " selected" : ""}>⏸️ Автозакупівля: ВИМКНЕНО</option>
+                                <option value="off"${sup.autoRestockMode === "off" ? " selected" : ""}>⏸️ Автозакупівля: ВИМК.</option>
                             </select>
                         </div>
-                        <div style="font-size:11px;color:#444">
-                            Кожен виробничий цикл бере <b>1 од. первинної сировини</b>. Опт на склад дає знижку до <b>-20%</b> (<b>${Math.max(1, Math.round(sup.unitCost * 0.8))} 💰/од.</b> замість ${sup.unitCost} 💰):
-                        </div>
-                        <div class="supply-bar-wrap" style="height:16px"><div class="supply-bar-fill" style="width:${pct}%"></div></div>
-                        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:2px">
-                            <button class="btn default" ${sup.bulk25Units <= 0 ? "disabled" : ""} onclick="buyPlotSupplies(${plot.id}, 'bulk25')" style="min-height:28px;min-width:auto;padding:4px 10px;font-size:11px">
-                                🔩 Закупити +${sup.bulk25Units} од. сировини (-12%: ${formatNumberFull(sup.bulk25Cost)} 💰)
+                        <div class="supply-bar-wrap" style="height:14px"><div class="supply-bar-fill" style="width:${pct}%"></div></div>
+                        <div style="display:flex;gap:6px;flex-wrap:wrap">
+                            <button class="btn default" ${sup.bulk25Units <= 0 ? "disabled" : ""} onclick="buyPlotSupplies(${plot.id}, 'bulk25')" style="flex:1;min-height:28px;font-size:11px">
+                                🔩 Купити +${sup.bulk25Units} од. (-12%: ${formatNumberFull(sup.bulk25Cost)} 💰)
                             </button>
-                            <button class="btn success" ${sup.fullUnits <= 0 ? "disabled" : ""} onclick="buyPlotSupplies(${plot.id}, 'full')" style="min-height:28px;min-width:auto;padding:4px 10px;font-size:11px">
-                                🚂 Заповнити склад +${sup.fullUnits} од. (-20%: ${formatNumberFull(sup.fullCost)} 💰)
+                            <button class="btn success" ${sup.fullUnits <= 0 ? "disabled" : ""} onclick="buyPlotSupplies(${plot.id}, 'full')" style="flex:1;min-height:28px;font-size:11px">
+                                🚂 Повний склад +${sup.fullUnits} од. (-20%: ${formatNumberFull(sup.fullCost)} 💰)
                             </button>
                         </div>
                     </div>
                 `;
             } else {
                 const suppliers = getAvailableIndustrialSuppliers(plot.zone);
-                const suppliersHtml = suppliers.length
-                    ? suppliers.map(s => {
-                        const avail = s.finishedStock;
-                        const buy25 = Math.min(sup.bulk25Units, avail);
-                        const buyFull = Math.min(sup.fullUnits, avail);
-                        const cost25 = Math.max(1, buy25 * sup.b2bUnitCost);
-                        const costFull = Math.max(1, buyFull * sup.b2bUnitCost);
-                        const isSelectedAuto = sup.autoSupplierPlotId === s.plot.id;
-                        return `
-                            <div class="b2b-factory-row${isSelectedAuto ? " selected-supplier" : ""}">
-                                <div>
-                                    <div style="font-weight:bold;color:#000080">${s.bld.icon} ${escapeHtml(s.bld.name)} — ${escapeHtml(s.plot.name)} ${isSelectedAuto ? '<span class="branch-pill heavy">✓ ОБРАНО ДЛЯ АВТОЗАКУПІВЛІ</span>' : ""}</div>
-                                    <div style="color:#444">Власник: <b>${escapeHtml(s.owned.owner)}</b> • Продукція: <b>${escapeHtml(s.bld.productOutput || "Товари і матеріали")}</b> • У наявності: <b style="color:${avail > 0 ? "#006400" : "#900000"}">${avail} од.</b></div>
-                                </div>
-                                <div style="display:flex;gap:5px;flex-wrap:wrap">
-                                    ${isSelectedAuto
-                                        ? `<button class="btn danger" onclick="setPlotAutoSupplier(${plot.id}, null)" style="min-height:26px;min-width:auto;padding:3px 8px;font-size:11px">✕ Відв'язати авто</button>`
-                                        : `<button class="btn default" onclick="setPlotAutoSupplier(${plot.id}, ${s.plot.id})" style="min-height:26px;min-width:auto;padding:3px 8px;font-size:11px">📌 Автозакупівля звідси (-28%)</button>`
-                                    }
-                                    <button class="btn" ${(avail <= 0 || sup.bulk25Units <= 0) ? "disabled" : ""} onclick="buySuppliesFromFactory(${plot.id}, ${s.plot.id}, 'bulk25')" style="min-height:26px;min-width:auto;padding:3px 8px;font-size:11px">
-                                        🤝 +${buy25 > 0 ? buy25 : 0} од. (${buy25 > 0 ? formatNumberFull(cost25) : 0} 💰)
-                                    </button>
-                                    <button class="btn success" ${(avail <= 0 || sup.fullUnits <= 0) ? "disabled" : ""} onclick="buySuppliesFromFactory(${plot.id}, ${s.plot.id}, 'full')" style="min-height:26px;min-width:auto;padding:3px 8px;font-size:11px">
-                                        🚚 Макс. +${buyFull > 0 ? buyFull : 0} од. (${buyFull > 0 ? formatNumberFull(costFull) : 0} 💰)
-                                    </button>
-                                </div>
-                            </div>
-                        `;
-                    }).join("")
-                    : `<div class="muted" style="padding:6px;background:#fff;border:1px dashed #808080">Поки жоден гравець не відкрив ${plot.zone === "residential" ? "🟩 Тяжку промисловість (для Жилої зони)" : "🟦 Легку промисловість (для Комерції)"}. Скористайтеся резервним міським оптом нижче!</div>`;
+                const selectedSupObj = sup.autoSupplierPlotId !== null ? suppliers.find(s => s.plot.id === sup.autoSupplierPlotId) : null;
 
-                compartmentHtml = `
-                    <div class="supply-box" style="margin:0">
-                        <div class="supply-top-row">
-                            <span style="font-size:12px"><b>${sup.supplyLabel}: ${sup.stock} / ${sup.maxStock} од.</b></span>
-                            <select class="input-field" onchange="setPlotAutoRestockMode(${plot.id}, this.value)" style="max-width:225px;padding:2px 6px;font-size:11px;height:26px" title="Індивідуальний режим автозакупівлі для цього підприємства">
-                                <option value="retail"${sup.autoRestockMode === "retail" ? " selected" : ""}>🔄 Авто: З коліс (роздріб)</option>
-                                <option value="bulk25"${sup.autoRestockMode === "bulk25" ? " selected" : ""}>📦 Авто-опт: +25 од. (-12% з Каси)</option>
-                                <option value="off"${sup.autoRestockMode === "off" ? " selected" : ""}>⏸️ Автозакупівля: ВИМКНЕНО</option>
-                            </select>
-                        </div>
-                        <div class="supply-bar-wrap" style="height:16px"><div class="supply-bar-fill" style="width:${pct}%"></div></div>
-                        <div style="font-size:11px;color:#003366">
-                            ${(() => {
-                                if (sup.autoSupplierPlotId !== null) {
-                                    const fp = MAP_PLOTS_BASE.find(x => x.id === sup.autoSupplierPlotId);
-                                    const fo = getOwnedPlotData(sup.autoSupplierPlotId);
-                                    return `📌 <b>Точка автозакупівлі:</b> <b>${fp ? escapeHtml(fp.name) : "#" + sup.autoSupplierPlotId}</b> (${escapeHtml(fo?.owner || "Промзона")}, -28% вигоди!)`;
-                                }
-                                return `🏛️ <b>Точка автозакупівлі:</b> Міський опт (оберіть конкретний завод нижче для знижки -28%!)`;
-                            })()}
-                        </div>
-                    </div>
+                const supplierOptions = [
+                    `<option value="city"${sup.autoSupplierPlotId === null ? " selected" : ""}>🏛️ Міський опт (резерв, -12% / -20%)</option>`,
+                    ...suppliers.map(s => `<option value="${s.plot.id}"${sup.autoSupplierPlotId === s.plot.id ? " selected" : ""}>🏭 ${escapeHtml(s.plot.name)} (${escapeHtml(s.owned.owner)}) — -28% • є ${s.finishedStock} од.</option>`)
+                ].join("");
 
-                    <div class="b2b-market-box">
-                        <div style="font-weight:bold;color:#003366;font-size:12px">
-                            ${plot.zone === "residential" ? "🟩 Пряма закупівля у Тяжкої промзони гравців (для 🏡 Житлових зон)" : "🟦 Пряма закупівля у Легкої промзони гравців (для 🏪 Комерційних зон)"} — знижка -28% (${sup.b2bUnitCost} 💰/од.):
+                let buyButtonsHtml = "";
+                if (selectedSupObj) {
+                    const avail = selectedSupObj.finishedStock;
+                    const b25 = Math.min(sup.bulk25Units, avail);
+                    const bFull = Math.min(sup.fullUnits, avail);
+                    buyButtonsHtml = `
+                        <div style="display:flex;gap:6px;flex-wrap:wrap">
+                            <button class="btn default" ${(avail <= 0 || sup.bulk25Units <= 0) ? "disabled" : ""} onclick="buySuppliesFromFactory(${plot.id}, ${selectedSupObj.plot.id}, 'bulk25')" style="flex:1;min-height:28px;font-size:11px">
+                                🤝 Купити у заводу +${b25} од. (-28%: ${b25 > 0 ? formatNumberFull(b25 * sup.b2bUnitCost) : 0} 💰)
+                            </button>
+                            <button class="btn success" ${(avail <= 0 || sup.fullUnits <= 0) ? "disabled" : ""} onclick="buySuppliesFromFactory(${plot.id}, ${selectedSupObj.plot.id}, 'full')" style="flex:1;min-height:28px;font-size:11px">
+                                🚚 Макс. +${bFull} од. (${bFull > 0 ? formatNumberFull(bFull * sup.b2bUnitCost) : 0} 💰)
+                            </button>
                         </div>
-                        <div style="color:#333">
-                            Купуйте ${plot.zone === "commercial" ? "їжу, випічку й товари легкої промисловості" : "будматеріали та комплектуючі"} напряму в гравців Промзони — ви економите <b>28%</b>, а власник заводу отримує живий виторг у свою Касу:
-                        </div>
-                        ${suppliersHtml}
-                    </div>
-
-                    <div class="supply-box" style="margin:0;background:#f7f7f7">
-                        <div style="font-weight:bold;color:#444">🏛️ Резервний міський опт (Страховка, якщо заводи гравців офлайн або порожні):</div>
-                        <div style="font-size:11px;color:#555">
-                            Роздрібна автозакупівля: <b>${sup.unitCost} 💰/од.</b> Резервний опт від міста дає знижку <b>-12%</b> або <b>-20%</b>:
-                        </div>
-                        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:2px">
-                            <button class="btn" ${sup.bulk25Units <= 0 ? "disabled" : ""} onclick="buyPlotSupplies(${plot.id}, 'bulk25')" style="min-height:28px;min-width:auto;padding:4px 10px;font-size:11px">
+                        ${avail <= 0 ? `<div style="color:#900000;font-size:11px">⚠️ На обраному заводі зараз 0 од. Можете докупити з резерву міста: <button class="btn" onclick="buyPlotSupplies(${plot.id}, 'bulk25')" style="min-height:22px;padding:1px 6px;font-size:10px">🏛️ +${sup.bulk25Units} од. (${formatNumberFull(sup.bulk25Cost)} 💰)</button></div>` : ""}
+                    `;
+                } else {
+                    buyButtonsHtml = `
+                        <div style="display:flex;gap:6px;flex-wrap:wrap">
+                            <button class="btn default" ${sup.bulk25Units <= 0 ? "disabled" : ""} onclick="buyPlotSupplies(${plot.id}, 'bulk25')" style="flex:1;min-height:28px;font-size:11px">
                                 📦 Міський опт +${sup.bulk25Units} од. (-12%: ${formatNumberFull(sup.bulk25Cost)} 💰)
                             </button>
-                            <button class="btn default" ${sup.fullUnits <= 0 ? "disabled" : ""} onclick="buyPlotSupplies(${plot.id}, 'full')" style="min-height:28px;min-width:auto;padding:4px 10px;font-size:11px">
-                                🚚 Міський опт +${sup.fullUnits} од. (-20%: ${formatNumberFull(sup.fullCost)} 💰)
+                            <button class="btn success" ${sup.fullUnits <= 0 ? "disabled" : ""} onclick="buyPlotSupplies(${plot.id}, 'full')" style="flex:1;min-height:28px;font-size:11px">
+                                🚚 Повний склад +${sup.fullUnits} од. (-20%: ${formatNumberFull(sup.fullCost)} 💰)
                             </button>
                         </div>
+                    `;
+                }
+
+                compartmentHtml = `
+                    <!-- КРОК 1: ЗАПАС І ПОСТАЧАЛЬНИК -->
+                    <div class="simple-step-box">
+                        <div class="simple-step-title">
+                            <span>1️⃣ Ваш склад: ${sup.stock} / ${sup.maxStock} од.</span>
+                            <span style="font-size:10px;color:#006400">Зі складу: 0 💰 з чека</span>
+                        </div>
+                        <div class="supply-bar-wrap" style="height:14px"><div class="supply-bar-fill" style="width:${pct}%"></div></div>
+                        <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:2px">
+                            <div>
+                                <div style="font-weight:bold;margin-bottom:2px">📌 Звідки закуповувати:</div>
+                                <select class="input-field" onchange="setPlotAutoSupplier(${plot.id}, this.value)" style="width:100%;padding:3px 5px;font-size:11px;height:28px">
+                                    ${supplierOptions}
+                                </select>
+                            </div>
+                            <div>
+                                <div style="font-weight:bold;margin-bottom:2px">🔄 Як працює автозакупівля:</div>
+                                <select class="input-field" onchange="setPlotAutoRestockMode(${plot.id}, this.value)" style="width:100%;padding:3px 5px;font-size:11px;height:28px">
+                                    <option value="bulk25"${sup.autoRestockMode === "bulk25" ? " selected" : ""}>📦 Авто-опт (+25 од. з Каси)</option>
+                                    <option value="retail"${sup.autoRestockMode === "retail" ? " selected" : ""}>🔄 З коліс (по 1 од. з чека)</option>
+                                    <option value="off"${sup.autoRestockMode === "off" ? " selected" : ""}>⏸️ Вимкнено (лише вручну)</option>
+                                </select>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- КРОК 2: КУПИТИ ЗАРАЗ -->
+                    <div class="simple-step-box" style="background:#f4f9ff;border-color:#2980ff">
+                        <div class="simple-step-title">
+                            <span>2️⃣ Поповнити склад зараз (оплата з Каси, решта з Гаманця):</span>
+                        </div>
+                        ${buyButtonsHtml}
                     </div>
                 `;
             }
@@ -5010,6 +5029,22 @@ function renderOwnerBusinessesHub() {
                     </div>
                 </div>
 
+                ${(() => {
+                    if (wCount === 0) {
+                        return `<div class="biz-status-banner warn"><span>🟡 <b>Немає працівників!</b> Без людей або бота бізнес не заробляє.</span><button class="btn default" onclick="switchBizCompartment(${plot.id}, 'workers')" style="min-height:24px;padding:2px 8px;font-size:11px">👷 Найняти працівника / бота</button></div>`;
+                    }
+                    if (sup.stock <= 0 && !sup.autoRestock) {
+                        return `<div class="biz-status-banner err"><span>🔴 <b>Склад порожній (0 од.), а автозакупівля вимкнена!</b> Робота стоїть.</span><button class="btn default" onclick="switchBizCompartment(${plot.id}, 'supply')" style="min-height:24px;padding:2px 8px;font-size:11px">📦 Поповнити склад</button></div>`;
+                    }
+                    if (isInd && !sup.autoSellForWage && treasury < baseWage) {
+                        return `<div class="biz-status-banner err"><span>🔴 <b>У Касі заводу не вистачає на ЗП (${treasury}/${baseWage} 💰)!</b> Продайте готову продукцію або поповніть Касу.</span><button class="btn success" onclick="sellFinishedGoodsToState(${plot.id})" ${sup.finishedStock <= 0 ? "disabled" : ""} style="min-height:24px;padding:2px 8px;font-size:11px">💰 Продати товар (+${formatNumberFull(sup.govTotalValue)} 💰)</button></div>`;
+                    }
+                    if (isInd) {
+                        return `<div class="biz-status-banner ok"><span>🟢 <b>Завод працює:</b> Сировина ➔ 2–4 од. товару ➔ Продаж у Касу ${sup.autoSellForWage ? "(автопродаж на ЗП увімкнено)" : ""}</span></div>`;
+                    }
+                    return `<div class="biz-status-banner ok"><span>🟢 <b>Бізнес працює:</b> Клієнт платить чек ➔ Податок і ЗП ➔ Чистий плюс у Касу!</span></div>`;
+                })()}
+
                 <!-- Інтуїтивний дашборд із 3 карток: Каса, Спільна черга та Склад -->
                 <div class="biz-visual-dash">
                     <!-- 1. Каса -->
@@ -5082,7 +5117,7 @@ function renderOwnerBusinessesHub() {
     }).join("");
 }
 
-// ===== ВКЛАДКА «🏛️ ПОЛІТИКА»: ВИБОРИ МЕРА, МІСЬКА КАЗНА, ПОДАТКИ, ІМПІЧМЕНТ І ПЕРЕЗОНУВАННЯ (v6.3.0) =====
+// ===== ВКЛАДКА «🏛️ ПОЛІТИКА»: ВИБОРИ МЕРА, МІСЬКА КАЗНА, ПОДАТКИ, ІМПІЧМЕНТ І ПЕРЕЗОНУВАННЯ (v7.0.0) =====
 window.switchPoliticsSubtab = function (sub) {
     activePoliticsSubtab = sub;
     ["gov", "elections", "mayor", "ledger"].forEach(k => {
@@ -5936,7 +5971,7 @@ function renderShiftLiveWorkersBoard() {
                 statusPill = `<span class="live-status-pill" style="background:#fff3cd;border-color:#b85d00;color:#7a3d00">⏸️ Бот чекає клієнтів / слоти (черга 0)</span>`;
             } else if (supLive.stock <= 0 && !supLive.autoRestock) {
                 statusPill = `<span class="live-status-pill" style="background:#ffe6e6;border-color:#a00000;color:#800000">⚠️ Бот стоїть: 0 на складі (автозакупівля вимкнена!)</span>`;
-            } else if (p.zone === "industrial" && treasuryNow < activeBotWage + (supLive.stock > 0 ? 0 : supLive.unitCost)) {
+            } else if (p.zone === "industrial" && (treasuryNow + (supLive.autoSellForWage ? (supLive.finishedStock + 2) * supLive.govUnitPrice : 0)) < activeBotWage + (supLive.stock > 0 ? 0 : supLive.unitCost)) {
                 statusPill = `<span class="live-status-pill" style="background:#ffe6e6;border-color:#a00000;color:#800000">⚠️ Бот стоїть: у Касі заводу ${formatNumberFull(treasuryNow)} 💰 (треба ≥ ${formatNumberFull(activeBotWage)} 💰 на ЗП!)</span>`;
             } else if (p.zone !== "industrial" && treasuryNow + (supLive.stock > 0 ? (wFin.grossCheck - wFin.taxAmount) : wFin.afterTaxRevenue) < activeBotWage) {
                 statusPill = `<span class="live-status-pill" style="background:#ffe6e6;border-color:#a00000;color:#800000">⚠️ Бот стоїть: у Касі не вистачає на ЗП (${activeBotWage} 💰)!</span>`;
