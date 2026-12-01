@@ -3941,9 +3941,9 @@ body {
     left: 14px;
     right: 14px;
     bottom: 42px;
-    width: auto !important;
-    max-width: 1180px !important;
-    height: auto !important;
+    width: auto;
+    max-width: none;
+    height: auto;
     max-height: none !important;
     margin: 0 auto !important;
     z-index: 30;
@@ -4048,13 +4048,15 @@ body {
     position: fixed !important;
     top: 52px;
     left: max(18px, calc(50vw - 460px));
-    width: min(920px, calc(100vw - 36px)) !important;
-    height: min(640px, calc(100dvh - 104px)) !important;
+    width: min(920px, calc(100vw - 36px));
+    height: min(640px, calc(100dvh - 104px));
+    min-width: 340px;
+    min-height: 280px;
     right: auto !important;
     bottom: auto !important;
     margin: 0 !important;
-    resize: both;
     overflow: hidden;
+    container-type: inline-size;
 }
 .os-window-shell.maximized {
     top: 38px !important;
@@ -4158,3 +4160,107 @@ body {
         resize: none;
     }
 }
+
+/* ===== v9.2.0 Resize Grip + FL Studio Channel Rack & Piano Roll ===== */
+.os-resize-grip {
+    width: 22px;
+    height: 22px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: nwse-resize;
+    user-select: none;
+    touch-action: none;
+    color: #444;
+    font-size: 13px;
+    flex-shrink: 0;
+}
+.os-resize-grip:hover { color: #000080; background: #dfdfdf; }
+.daw-add-menu {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+    padding: 6px;
+    background: #dfdfdf;
+    border: 1px solid #808080;
+    margin-bottom: 8px;
+}
+.daw-rack-box {
+    background: #1e232a;
+    border: 2px inset #444;
+    padding: 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    margin-bottom: 8px;
+}
+.daw-channel-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    padding: 5px 6px;
+    background: #2b323c;
+    border: 1px solid #444f5e;
+}
+.daw-channel-row.selected {
+    border-color: #ffeb3b;
+    background: #343d4a;
+}
+.daw-ch-badge {
+    color: #fff;
+    font-size: 11px;
+    font-weight: bold;
+    padding: 3px 8px;
+    min-width: 120px;
+}
+.daw-pr-panel {
+    background: #161a20;
+    border: 2px inset #444;
+    padding: 8px;
+    margin-bottom: 8px;
+}
+.daw-pr-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    color: #e0e0e0;
+    font-size: 11px;
+    margin-bottom: 6px;
+}
+.daw-pr-grid {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    overflow-x: auto;
+}
+.daw-pr-row {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+}
+.daw-piano-key {
+    width: 62px;
+    height: 22px;
+    flex-shrink: 0;
+    background: linear-gradient(90deg, #ffffff 80%, #d0d0d0 100%);
+    color: #000;
+    border: 1px solid #444;
+    font-size: 10px;
+    font-weight: bold;
+    cursor: pointer;
+    text-align: left;
+    padding: 0 5px;
+}
+.daw-piano-key:hover { background: #fff59d; }
+.daw-pr-cell {
+    height: 22px;
+    background: #262c34;
+    border: 1px solid #39424e;
+    cursor: pointer;
+    padding: 0;
+}
+.daw-pr-cell.beat { background: #303842; }
+.daw-pr-cell.now { box-shadow: inset 0 0 0 2px #ffeb3b; }

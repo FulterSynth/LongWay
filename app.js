@@ -1,6 +1,6 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js";
 import { getDatabase, ref, set, get, child, update, onValue, runTransaction, push } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-database.js";
-import { MiniGameManager, sfx } from "./minigames.js?v=9.1.0";
+import { MiniGameManager, sfx } from "./minigames.js?v=9.2.0";
 import {
     APP_VERSION, SAVE_INTERVAL_MS, HEARTBEAT_MS, ONLINE_THRESHOLD_MS, LEADERBOARD_LIMIT,
     HOUR_MS, DEPOSIT_RATE_PER_HOUR,
@@ -15,7 +15,7 @@ import {
     REZONE_PLOT_COST, IMPEACHMENT_VOTES_REQUIRED,
     COURSES, JOBS, ZONE_INFO, LEGACY_IND_BUILDINGS, DOBRE_MENU,
     KOVEL_CENTER, KOVEL_BOUNDS, MAP_BUILDINGS, MAP_PLOTS_BASE, firebaseConfig
-} from "./config.js?v=9.1.0";
+} from "./config.js?v=9.2.0";
 import {
     formatNumber, formatNumberFull, formatTimeAgo, formatDuration, escapeHtml,
     formatPlotCoords, getStageLabelsForZone, getBotMinWage, countPlotBots,
@@ -24,9 +24,9 @@ import {
     getCurrentWaveSecLeft, getWorkerZoneSkillBonusPct, geoDistMeters,
     getBuildingProximityBonus, getDensityBonus, getPlotNeighbors,
     countOwnedNeighbors, calcPlotPrice, getBohdanGlobalSchedule, createDefaultCityGov
-} from "./economy.js?v=9.1.0";
-import { renderSimpleBusinessCard } from "./business_ui.js?v=9.1.0";
-import { createComputerController } from "./computer_ui.js?v=9.1.0";
+} from "./economy.js?v=9.2.0";
+import { renderSimpleBusinessCard } from "./business_ui.js?v=9.2.0";
+import { createComputerController } from "./computer_ui.js?v=9.2.0";
 
 function getPlotSupplyState(plot, ownedData) {
     if (!plot || !ownedData || !ownedData.building) {
@@ -6592,34 +6592,70 @@ window.toggleOsWindowMax = function () {
 
 function initOsWindowDrag() {
     const handle = $("os-win-titlebar");
+    const grip = $("os-resize-grip");
     const shell = $("os-window-shell");
     if (!handle || !shell || handle.dataset.dragBound) return;
     handle.dataset.dragBound = "1";
-    let dragging = false, startX = 0, startY = 0, origLeft = 0, origTop = 0;
+
+    let mode = null; // "drag" | "resize"
+    let startX = 0, startY = 0, origLeft = 0, origTop = 0, origW = 0, origH = 0;
 
     handle.addEventListener("pointerdown", (e) => {
         if (e.target && e.target.closest && e.target.closest("button")) return;
         if (shell.classList.contains("maximized")) return;
-        dragging = true;
+        e.preventDefault();
+        mode = "drag";
         const rect = shell.getBoundingClientRect();
         startX = e.clientX;
         startY = e.clientY;
         origLeft = rect.left;
         origTop = rect.top;
-        if (handle.setPointerCapture) {
-            try { handle.setPointerCapture(e.pointerId); } catch (_) {}
+        shell.style.left = origLeft + "px";
+        shell.style.top = origTop + "px";
+    });
+
+    if (grip) {
+        grip.addEventListener("pointerdown", (e) => {
+            if (shell.classList.contains("maximized")) return;
+            e.preventDefault();
+            e.stopPropagation();
+            mode = "resize";
+            const rect = shell.getBoundingClientRect();
+            startX = e.clientX;
+            startY = e.clientY;
+            origLeft = rect.left;
+            origTop = rect.top;
+            origW = rect.width;
+            origH = rect.height;
+        });
+    }
+
+    window.addEventListener("pointermove", (e) => {
+        if (!mode) return;
+        if (mode === "drag") {
+            const nx = Math.max(0, Math.min(window.innerWidth - 140, origLeft + (e.clientX - startX)));
+            const ny = Math.max(36, Math.min(window.innerHeight - 76, origTop + (e.clientY - startY)));
+            shell.style.left = nx + "px";
+            shell.style.top = ny + "px";
+        } else if (mode === "resize") {
+            const maxW = Math.max(340, window.innerWidth - origLeft - 6);
+            const maxH = Math.max(280, window.innerHeight - origTop - 42);
+            const nw = Math.max(340, Math.min(maxW, origW + (e.clientX - startX)));
+            const nh = Math.max(280, Math.min(maxH, origH + (e.clientY - startY)));
+            shell.style.width = nw + "px";
+            shell.style.height = nh + "px";
+            if (currentPage === "map" && leafletMap) leafletMap.invalidateSize();
         }
     });
-    handle.addEventListener("pointermove", (e) => {
-        if (!dragging) return;
-        const nx = Math.max(0, Math.min(window.innerWidth - 120, origLeft + (e.clientX - startX)));
-        const ny = Math.max(36, Math.min(window.innerHeight - 80, origTop + (e.clientY - startY)));
-        shell.style.left = nx + "px";
-        shell.style.top = ny + "px";
-    });
-    const endDrag = () => { dragging = false; };
-    handle.addEventListener("pointerup", endDrag);
-    handle.addEventListener("pointercancel", endDrag);
+
+    const endAction = () => {
+        if (mode === "resize" && currentPage === "map" && leafletMap) {
+            setTimeout(() => leafletMap.invalidateSize(), 40);
+        }
+        mode = null;
+    };
+    window.addEventListener("pointerup", endAction);
+    window.addEventListener("pointercancel", endAction);
 }
 
 const computerUI = createComputerController({
@@ -6663,6 +6699,7 @@ window.switchPage = function (page) {
     }
     const shell = $("os-window-shell");
     if (shell) shell.style.display = "flex";
+    initOsWindowDrag();
     const meta = OS_PAGE_META[page] || { icon: "🖥️", title: "Win98 Work" };
     setOsWindowHeader(meta.icon, meta.title);
 
