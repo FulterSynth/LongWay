@@ -4,14 +4,14 @@ import {
     BUSINESS_UPGRADES,
     STATE_BOT_CANDIDATES,
     MAX_BOT_QUOTA_PER_PLOT
-} from "./config.js?v=8.0.0";
+} from "./config.js?v=8.0.1";
 import {
     formatNumberFull,
     formatDuration,
     escapeHtml,
     countPlotBots,
     getBotMinWage
-} from "./economy.js?v=8.0.0";
+} from "./economy.js?v=8.0.1";
 
 export function renderSimpleBusinessCard({
     plot,
@@ -157,11 +157,12 @@ export function renderSimpleBusinessCard({
         `;
     }).join("");
 
+    const nextFreeBot = STATE_BOT_CANDIDATES.find(b => !(owned.workers && owned.workers[b.name])) || STATE_BOT_CANDIDATES[0];
     const botQuickHtml = botsUsed < MAX_BOT_QUOTA_PER_PLOT
         ? `<div class="state-exchange-box" style="margin:0">
             <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px">
-                <span><b style="color:#4b0082">🏛️ Біржа ЦЗ:</b> найняти квотного різноробочого (1 замовл./75с, ЗП ≥ <b>${minBotWage} 💰</b>)</span>
-                <button class="btn default" onclick="hireStateBotWorker(${plot.id}, '${STATE_BOT_CANDIDATES[0].id}')" style="min-height:24px;min-width:auto;padding:2px 8px;font-size:11px">🤖 Найняти бота</button>
+                <span><b style="color:#4b0082">🏛️ Біржа ЦЗ (${botsUsed}/${MAX_BOT_QUOTA_PER_PLOT}):</b> найняти квотного різноробочого (1 замовл./75с, ЗП ≥ <b>${minBotWage} 💰</b>)</span>
+                <button class="btn default" onclick="hireStateBotWorker(${plot.id}, '${nextFreeBot.id}')" style="min-height:24px;min-width:auto;padding:2px 8px;font-size:11px">🤖 Найняти різноробочого</button>
             </div>
            </div>`
         : "";

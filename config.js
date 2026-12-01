@@ -1,5 +1,5 @@
 // ===== CONFIG.JS — Усі константи, баланс, будівлі, курси, мапа Ковеля (v8.0.0) =====
-export const APP_VERSION = "8.0.0";
+export const APP_VERSION = "8.0.1";
 export const SAVE_INTERVAL_MS = 5000;
 export const HEARTBEAT_MS = 30000;
 export const ONLINE_THRESHOLD_MS = 5 * 60 * 1000;
@@ -48,7 +48,7 @@ export const OWNER_ASSIGNED_TITLES = [
 ];
 
 export const BOT_ORDER_INTERVAL_MS = 75000;
-export const MAX_BOT_QUOTA_PER_PLOT = 1;
+export const MAX_BOT_QUOTA_PER_PLOT = 2;
 export const MAX_BOT_OFFLINE_MS = 24 * 60 * 60 * 1000;
 
 export const STATE_BOT_CANDIDATES = [

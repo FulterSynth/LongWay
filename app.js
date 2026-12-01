@@ -1,6 +1,6 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js";
 import { getDatabase, ref, set, get, child, update, onValue, runTransaction, push } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-database.js";
-import { MiniGameManager, sfx } from "./minigames.js?v=8.0.0";
+import { MiniGameManager, sfx } from "./minigames.js?v=8.0.1";
 import {
     APP_VERSION, SAVE_INTERVAL_MS, HEARTBEAT_MS, ONLINE_THRESHOLD_MS, LEADERBOARD_LIMIT,
     HOUR_MS, DEPOSIT_RATE_PER_HOUR,
@@ -15,7 +15,7 @@ import {
     REZONE_PLOT_COST, IMPEACHMENT_VOTES_REQUIRED,
     COURSES, JOBS, ZONE_INFO, LEGACY_IND_BUILDINGS, DOBRE_MENU,
     KOVEL_CENTER, KOVEL_BOUNDS, MAP_BUILDINGS, MAP_PLOTS_BASE, firebaseConfig
-} from "./config.js?v=8.0.0";
+} from "./config.js?v=8.0.1";
 import {
     formatNumber, formatNumberFull, formatTimeAgo, formatDuration, escapeHtml,
     formatPlotCoords, getStageLabelsForZone, getBotMinWage, countPlotBots,
@@ -24,8 +24,8 @@ import {
     getCurrentWaveSecLeft, getWorkerZoneSkillBonusPct, geoDistMeters,
     getBuildingProximityBonus, getDensityBonus, getPlotNeighbors,
     countOwnedNeighbors, calcPlotPrice, getBohdanGlobalSchedule, createDefaultCityGov
-} from "./economy.js?v=8.0.0";
-import { renderSimpleBusinessCard } from "./business_ui.js?v=8.0.0";
+} from "./economy.js?v=8.0.1";
+import { renderSimpleBusinessCard } from "./business_ui.js?v=8.0.1";
 
 function getPlotSupplyState(plot, ownedData) {
     if (!plot || !ownedData || !ownedData.building) {
@@ -1555,7 +1555,7 @@ function renderHelpModalContent() {
             </div>
             <div class="help-card">
                 <div class="help-card-title">🤖 Державна біржа праці (Бот по квоті ЦЗ)</div>
-                <div>• Якщо людей онлайн немає, у відсіку <b>«👷 Робітники»</b> можна найняти <b>1 бота по державній квоті</b>.<br>• <b>Обмеження бота:</b> працює повільно (<b>1 замовлення раз на 75 сек</b>), не має жодних курсів, а його ЗП не можна опустити нижче <b>мінімальної держставки (+25% до базової ЗП)</b>.</div>
+                <div>• Якщо людей онлайн немає, у відсіку <b>«👷 Робітники»</b> можна найняти <b>до 2 різноробочих по державній квоті</b>.<br>• <b>Обмеження бота:</b> працює повільно (<b>1 замовлення раз на 75 сек</b>), не має жодних курсів, а його ЗП не можна опустити нижче <b>мінімальної держставки (+25% до базової ЗП)</b>.</div>
             </div>
             <div class="help-card">
                 <div class="help-card-title">🚶 Черга клієнтів, Покращення та Реклама</div>
@@ -2899,13 +2899,18 @@ window.hireStateBotWorker = async function (plotId, botId) {
     if (countPlotBots(owned) >= MAX_BOT_QUOTA_PER_PLOT) {
         return showDialog(
             "Квоту вичерпано!",
-            `На одному підприємстві за державною квотою може працювати максимум ${MAX_BOT_QUOTA_PER_PLOT} бот ЦЗ.
+            `На одному підприємстві за державною квотою може працювати максимум ${MAX_BOT_QUOTA_PER_PLOT} різноробочих ЦЗ.
 Для розширення штату запросіть живих гравців — вони працюють у 6 разів швидше!`,
             "🏛️"
         );
     }
 
-    const bot = STATE_BOT_CANDIDATES.find(b => b.id === botId) || STATE_BOT_CANDIDATES[0];
+    let bot = STATE_BOT_CANDIDATES.find(b => b.id === botId) || STATE_BOT_CANDIDATES[0];
+    if (owned.workers && owned.workers[bot.name]) {
+        const freeBot = STATE_BOT_CANDIDATES.find(b => !owned.workers[b.name]);
+        if (!freeBot) return;
+        bot = freeBot;
+    }
     const bld = getBuildingDef(p.zone, owned.building);
     const minWage = getBotMinWage(bld);
 
