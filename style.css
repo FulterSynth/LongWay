@@ -3893,3 +3893,140 @@ body {
 .pc-task-pill { background: #dfdfdf; border: 2px inset #fff; font-size: 11px; font-weight: bold; padding: 2px 10px; cursor: pointer; }
 .pc-task-hint { font-size: 10px; color: #444; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pc-taskbar-clock { border: 1px inset #808080; padding: 2px 8px; font-size: 11px; font-family: "Courier New", monospace; background: #c0c0c0; }
+
+/* ===== v9.0.0 ГЛОБАЛЬНИЙ РОБОЧИЙ СТІЛ WINDOWS 98 SE ===== */
+.os-screen {
+    display: none;
+    flex-direction: column;
+    position: fixed;
+    inset: 0;
+    width: 100vw;
+    height: 100dvh;
+    background: #008080;
+    z-index: 10;
+    overflow: hidden;
+}
+.os-screen.show, #game-screen.active {
+    display: flex !important;
+}
+.os-top-hud {
+    flex-shrink: 0;
+    border-bottom: 2px solid #404040;
+    z-index: 25;
+}
+.os-desktop-stage {
+    flex: 1;
+    position: relative;
+    background: radial-gradient(circle at 18% 18%, #009292 0%, #008080 65%, #006666 100%);
+    padding: 14px;
+    overflow: auto;
+    display: flex;
+    flex-direction: column;
+}
+.os-desktop-icons {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(88px, 88px));
+    gap: 14px 10px;
+    align-content: start;
+}
+.os-icon-badge {
+    position: absolute;
+    top: 2px;
+    right: 6px;
+    z-index: 2;
+}
+.os-window-shell {
+    position: fixed !important;
+    top: 42px;
+    left: 14px;
+    right: 14px;
+    bottom: 42px;
+    width: auto !important;
+    max-width: 1180px !important;
+    height: auto !important;
+    max-height: none !important;
+    margin: 0 auto !important;
+    z-index: 30;
+    display: flex;
+    flex-direction: column;
+    box-shadow: 4px 4px 0 rgba(0, 0, 0, 0.45);
+}
+.os-window-shell .tab-content {
+    flex: 1;
+    overflow-y: auto;
+    min-height: 0;
+}
+.os-taskbar {
+    flex-shrink: 0;
+    height: 36px;
+    background: #c0c0c0;
+    border-top: 2px solid #ffffff;
+    display: flex;
+    align-items: center;
+    padding: 2px 6px;
+    gap: 6px;
+    z-index: 40;
+}
+.os-start-menu {
+    position: fixed;
+    left: 6px;
+    bottom: 38px;
+    width: 240px;
+    background: #c0c0c0;
+    border: 2px outset #ffffff;
+    box-shadow: 4px 4px 0 rgba(0,0,0,0.45);
+    display: flex;
+    z-index: 50;
+}
+.os-start-spine {
+    width: 26px;
+    background: linear-gradient(180deg, #000080, #1084d0);
+    color: #fff;
+    writing-mode: vertical-rl;
+    transform: rotate(180deg);
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    padding: 10px 3px;
+    font-size: 13px;
+    letter-spacing: 0.5px;
+    user-select: none;
+}
+.os-start-items {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    padding: 3px;
+    gap: 1px;
+}
+.os-start-item {
+    background: transparent;
+    border: none;
+    text-align: left;
+    padding: 6px 8px;
+    font-size: 12px;
+    cursor: pointer;
+    color: #000;
+}
+.os-start-item:hover {
+    background: #000080;
+    color: #fff;
+}
+.os-start-sep {
+    height: 1px;
+    background: #808080;
+    border-bottom: 1px solid #fff;
+    margin: 3px 2px;
+}
+@media (max-width: 680px) {
+    .os-window-shell {
+        top: 66px;
+        left: 4px;
+        right: 4px;
+        bottom: 38px;
+    }
+    .os-desktop-icons {
+        grid-template-columns: repeat(auto-fill, minmax(78px, 1fr));
+        gap: 10px 6px;
+    }
+}

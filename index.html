@@ -4,9 +4,9 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, maximum-scale=1.0, user-scalable=no">
 <meta name="version" content="7.0.0">
-<title>Win98 Work — Ковель Економіка SE v8.2.0</title>
+<title>Win98 Work — Ковель Економіка SE v9.0.0</title>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.min.css">
-<link rel="stylesheet" href="style.css?v=8.2.0">
+<link rel="stylesheet" href="style.css?v=9.0.0">
 <script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.min.js"></script>
 </head>
 <body>
@@ -38,50 +38,77 @@
     </div>
     <div class="status-bar">
         <div class="panel" id="auth-status">Система Windows 98 Second Edition готова</div>
-        <div class="panel small">v8.2.0 SE</div>
+        <div class="panel small">v9.0.0 SE</div>
     </div>
 </div>
 
-<!-- GAME -->
-<div class="window" id="game-screen">
-    <div class="title-bar">
-        <span class="title-icon">🖥️</span>
-        <span class="title-text" id="game-title">Win98 Work</span>
-        <div class="win-controls">
-            <button class="win-btn" id="sound-toggle-btn" onclick="toggleSound()" title="Звук">🔊</button>
-            <button class="win-btn" disabled>_</button>
-            <button class="win-btn close-btn" onclick="logout()" title="Вийти з акаунта">✕</button>
-        </div>
-    </div>
-
-    <!-- Інтуїтивна верхня панель швидкого огляду в стилі Windows 98 Explorer Coolbar -->
-    <div class="xp-quick-hud">
+<!-- GAME (WINDOWS 98 SE DESKTOP OS) -->
+<div class="os-screen" id="game-screen">
+    <!-- Верхня компактна панель економіки Ковеля -->
+    <div class="xp-quick-hud os-top-hud">
         <div class="xp-hud-left">
             <div class="xp-hud-pill coins" onclick="switchPage('bank')" style="cursor:pointer" title="Готівка у вашому гаманці (натисніть, щоб відкрити Банк)">💰 <b id="hud-coins">0</b></div>
-            <div class="xp-hud-pill cashbox-pill" onclick="openMyBizCashboxQuick()" title="Гроші у касах ваших підприємств (натисніть, щоб відкрити Касу і забрати прибуток)">🏦 Каса: <b id="hud-treasury">0</b></div>
-            <div class="xp-hud-pill" onclick="switchPage('politics')" style="cursor:pointer" title="Щогодинний земельний податок по ваших ділянках (натисніть для деталей)">🏘️ Земля: <b id="hud-income">0/год</b></div>
-            <div class="xp-hud-pill" onclick="switchPage('work');switchWorkSubtab('shift')" style="cursor:pointer" title="Поточна робота (натисніть, щоб перейти до робочої зміни)">💼 <b id="hud-job">—</b></div>
+            <div class="xp-hud-pill cashbox-pill" onclick="openMyBizCashboxQuick()" title="Гроші у касах ваших підприємств">🏦 Каса: <b id="hud-treasury">0</b></div>
+            <div class="xp-hud-pill" onclick="switchPage('politics')" style="cursor:pointer" title="Щогодинний земельний податок">🏘️ Земля: <b id="hud-income">0/год</b></div>
+            <div class="xp-hud-pill" onclick="switchPage('work');switchWorkSubtab('shift')" style="cursor:pointer" title="Поточна робота">💼 <b id="hud-job">—</b></div>
         </div>
         <div class="xp-hud-right">
-            <button class="hud-help-btn" onclick="openHelpModal()" title="Зрозумілий довідник по економіці, зонах і правилах гри">📘 Довідка</button>
-            <button class="hud-wipe-btn" id="admin-wipe-btn" onclick="openAdminWipeModal()" style="display:none" title="Скинути прогрес усіх гравців та очистити мапу (тільки для admin)">☢️ ВАЙП</button>
-            <button class="hud-mail-shortcut" id="hud-mail-btn" onclick="switchPage('mail')" title="Відкрити пошту Outlook Express 98">📧 <span id="hud-mail-cnt">0</span></button>
+            <button class="hud-help-btn" onclick="openHelpModal()" title="Довідник по економіці та правилах гри">📘 Довідка</button>
+            <button class="hud-wipe-btn" id="admin-wipe-btn" onclick="openAdminWipeModal()" style="display:none" title="Скинути прогрес (admin)">☢️ ВАЙП</button>
+            <button class="hud-mail-shortcut" id="hud-mail-btn" onclick="switchPage('mail')" title="Пошта Outlook Express 98">📧 <span id="hud-mail-cnt">0</span></button>
+            <button class="win-btn" id="sound-toggle-btn" onclick="toggleSound()" title="Звук" style="width:24px;height:22px">🔊</button>
             <span>👤 <span id="stat-user">—</span></span>
+            <button class="win-btn close-btn" onclick="logout()" title="Вийти з акаунта" style="width:24px;height:22px">✕</button>
         </div>
     </div>
 
-    <div class="tab-strip">
-        <button class="tab active" id="tabnav-work" onclick="switchPage('work')">💼 Робота і Бізнес</button>
-        <button class="tab" id="tabnav-map" onclick="switchPage('map')">🗺️ Мапа</button>
-        <button class="tab" id="tabnav-politics" onclick="switchPage('politics')">🏛️ Політика</button>
-        <button class="tab" id="tabnav-mail" onclick="switchPage('mail')">📧 Пошта <span class="tab-badge" id="tab-mail-badge" style="display:none">0</span></button>
-        <button class="tab" id="tabnav-shop" onclick="switchPage('shop')">🎓 Курси</button>
-        <button class="tab" id="tabnav-bank" onclick="switchPage('bank')">🏦 Банк</button>
-        <button class="tab" id="tabnav-computer" onclick="switchPage('computer')">💻 Комп'ютер</button>
-        <button class="tab" id="tabnav-leaderboard" onclick="switchPage('leaderboard')">🏆 Топ</button>
-    </div>
+    <!-- РОБОЧИЙ СТІЛ WINDOWS 98 -->
+    <div class="os-desktop-stage" id="os-desktop-stage">
+        <div class="os-desktop-icons" id="os-desktop-icons">
+            <div class="pc-icon" onclick="switchPage('work')" title="Робоча зміна, Біржа праці та Мій бізнес">
+                <div class="pc-icon-glyph">💼</div>
+                <div class="pc-icon-label">Робота і Бізнес</div>
+            </div>
+            <div class="pc-icon" onclick="switchPage('map')" title="Інтерактивна мапа Ковеля">
+                <div class="pc-icon-glyph">🗺️</div>
+                <div class="pc-icon-label">Мапа Ковеля</div>
+            </div>
+            <div class="pc-icon" onclick="switchPage('politics')" title="Мерія, вибори та міська казна">
+                <div class="pc-icon-glyph">🏛️</div>
+                <div class="pc-icon-label">Політика</div>
+            </div>
+            <div class="pc-icon" onclick="switchPage('mail')" title="Outlook Express 98">
+                <span class="tab-badge os-icon-badge" id="tab-mail-badge" style="display:none">0</span>
+                <div class="pc-icon-glyph">📧</div>
+                <div class="pc-icon-label">Пошта</div>
+            </div>
+            <div class="pc-icon" onclick="switchPage('shop')" title="Курси та підвищення кваліфікації">
+                <div class="pc-icon-glyph">🎓</div>
+                <div class="pc-icon-label">Курси</div>
+            </div>
+            <div class="pc-icon" onclick="switchPage('bank')" title="КовельБанк — депозити та кредити">
+                <div class="pc-icon-glyph">🏦</div>
+                <div class="pc-icon-label">КовельБанк</div>
+            </div>
+            <div class="pc-icon" onclick="switchPage('leaderboard')" title="Рейтинг гравців та онлайн">
+                <div class="pc-icon-glyph">🏆</div>
+                <div class="pc-icon-label">Топ гравців</div>
+            </div>
+            <div id="os-desktop-pc-icons" style="display:contents"></div>
+        </div>
 
-    <div class="tab-content">
+        <!-- АКТИВНЕ ВІКНО ПРОГРАМИ НА РОБОЧОМУ СТОЛІ -->
+        <div class="window os-window-shell" id="os-window-shell" style="display:none">
+            <div class="title-bar">
+                <span class="title-icon" id="os-win-icon">🖥️</span>
+                <span class="title-text" id="game-title">Win98 Work</span>
+                <div class="win-controls">
+                    <button class="win-btn" onclick="closeOsWindow()" title="Згорнути на робочий стіл">_</button>
+                    <button class="win-btn close-btn" onclick="closeOsWindow()" title="Закрити вікно">✕</button>
+                </div>
+            </div>
+
+            <div class="tab-content">
         <!-- РОБОТА І БІЗНЕС -->
         <div class="page active" id="page-work">
             <div class="employer-bar">
@@ -172,7 +199,7 @@
             </div>
         </div>
 
-        <!-- ПОЛІТИКА, ВИБОРИ МЕРА ТА МІСЬКА КАЗНА М. КОВЕЛЬ (v8.2.0) -->
+        <!-- ПОЛІТИКА, ВИБОРИ МЕРА ТА МІСЬКА КАЗНА М. КОВЕЛЬ (v9.0.0) -->
         <div class="page" id="page-computer"><div id="computer-desktop-root"></div></div>
 
         <div class="page" id="page-politics">
@@ -561,9 +588,42 @@
         </div>
     </div>
 
-    <div class="status-bar">
-        <div class="panel" id="game-status">Готово</div>
-        <div class="panel small" id="save-status">—</div>
+            <div class="status-bar">
+                <div class="panel" id="game-status">Готово</div>
+                <div class="panel small" id="save-status">—</div>
+            </div>
+        </div>
+    </div>
+
+    <!-- МЕНЮ ПУСК WINDOWS 98 -->
+    <div class="os-start-menu" id="os-start-menu" style="display:none">
+        <div class="os-start-spine">Windows <b>98</b> SE</div>
+        <div class="os-start-items">
+            <button class="os-start-item" onclick="switchPage('work')">💼 Робота і Бізнес</button>
+            <button class="os-start-item" onclick="switchPage('map')">🗺️ Мапа Ковеля</button>
+            <button class="os-start-item" onclick="switchPage('politics')">🏛️ Політика</button>
+            <button class="os-start-item" onclick="switchPage('mail')">📧 Пошта</button>
+            <button class="os-start-item" onclick="switchPage('shop')">🎓 Курси</button>
+            <button class="os-start-item" onclick="switchPage('bank')">🏦 КовельБанк</button>
+            <button class="os-start-item" onclick="switchPage('leaderboard')">🏆 Топ гравців</button>
+            <div class="os-start-sep"></div>
+            <button class="os-start-item" onclick="pcOpenWindow('appshop')">🛍️ AppShop</button>
+            <button class="os-start-item" onclick="pcOpenWindow('recycle')">🗑️ Корзина</button>
+            <button class="os-start-item" onclick="openHelpModal();closeStartMenu()">📘 Довідка</button>
+            <div class="os-start-sep"></div>
+            <button class="os-start-item" onclick="closeOsWindow()">🖥️ Показати робочий стіл</button>
+            <button class="os-start-item" onclick="logout()">🚪 Вийти з системи</button>
+        </div>
+    </div>
+
+    <!-- ПАНЕЛЬ ЗАВДАНЬ WINDOWS 98 -->
+    <div class="os-taskbar">
+        <button class="pc-start-btn" id="os-start-btn" onclick="toggleStartMenu()">⊞ Пуск</button>
+        <button class="pc-task-pill" onclick="closeOsWindow()" title="Показати робочий стіл">🖥️ Стіл</button>
+        <div class="pc-taskbar-tabs" id="os-taskbar-active">
+            <span class="pc-task-hint">Робочий стіл Windows 98 SE • Натисніть на будь-яку іконку</span>
+        </div>
+        <div class="pc-taskbar-clock" id="os-taskbar-clock">12:00</div>
     </div>
 </div>
 
@@ -740,6 +800,6 @@
     </div>
 </div>
 
-<script type="module" src="app.js?v=8.2.0"></script>
+<script type="module" src="app.js?v=9.0.0"></script>
 </body>
 </html>

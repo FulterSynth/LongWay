@@ -1,6 +1,6 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js";
 import { getDatabase, ref, set, get, child, update, onValue, runTransaction, push } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-database.js";
-import { MiniGameManager, sfx } from "./minigames.js?v=8.2.0";
+import { MiniGameManager, sfx } from "./minigames.js?v=9.0.0";
 import {
     APP_VERSION, SAVE_INTERVAL_MS, HEARTBEAT_MS, ONLINE_THRESHOLD_MS, LEADERBOARD_LIMIT,
     HOUR_MS, DEPOSIT_RATE_PER_HOUR,
@@ -15,7 +15,7 @@ import {
     REZONE_PLOT_COST, IMPEACHMENT_VOTES_REQUIRED,
     COURSES, JOBS, ZONE_INFO, LEGACY_IND_BUILDINGS, DOBRE_MENU,
     KOVEL_CENTER, KOVEL_BOUNDS, MAP_BUILDINGS, MAP_PLOTS_BASE, firebaseConfig
-} from "./config.js?v=8.2.0";
+} from "./config.js?v=9.0.0";
 import {
     formatNumber, formatNumberFull, formatTimeAgo, formatDuration, escapeHtml,
     formatPlotCoords, getStageLabelsForZone, getBotMinWage, countPlotBots,
@@ -24,9 +24,9 @@ import {
     getCurrentWaveSecLeft, getWorkerZoneSkillBonusPct, geoDistMeters,
     getBuildingProximityBonus, getDensityBonus, getPlotNeighbors,
     countOwnedNeighbors, calcPlotPrice, getBohdanGlobalSchedule, createDefaultCityGov
-} from "./economy.js?v=8.2.0";
-import { renderSimpleBusinessCard } from "./business_ui.js?v=8.2.0";
-import { createComputerController } from "./computer_ui.js?v=8.2.0";
+} from "./economy.js?v=9.0.0";
+import { renderSimpleBusinessCard } from "./business_ui.js?v=9.0.0";
+import { createComputerController } from "./computer_ui.js?v=9.0.0";
 
 function getPlotSupplyState(plot, ownedData) {
     if (!plot || !ownedData || !ownedData.building) {
@@ -745,6 +745,7 @@ window.selectMyBusiness = function (plotId) {
     sfx.click();
     selectedBizPlotId = (plotId === null || plotId === undefined) ? null : Number(plotId);
     renderOwnerBusinessesHub();
+    if (typeof computerUI !== 'undefined') computerUI.renderDesktopIcons();
 };
 
 window.openBusinessInHub = function (plotId, compartment = "overview") {
@@ -6509,23 +6510,79 @@ function startCourseTimer() {
     }, 1000);
 }
 
+const OS_PAGE_META = {
+    work:        { icon: "💼", title: "Робота і Бізнес — Win98 Work" },
+    map:         { icon: "🗺️", title: "Мапа Ковеля — Території та Нерухомість" },
+    politics:    { icon: "🏛️", title: "Політика — Міська рада Ковеля" },
+    mail:        { icon: "📧", title: "Outlook Express 98 — Пошта" },
+    shop:        { icon: "🎓", title: "Курси та Кваліфікація" },
+    bank:        { icon: "🏦", title: "КовельБанк 98" },
+    leaderboard: { icon: "🏆", title: "Рейтинг гравців Ковеля" },
+    computer:    { icon: "💻", title: "Комп'ютер" }
+};
+
+function setOsWindowHeader(icon, title) {
+    const ic = $("os-win-icon");
+    const tt = $("game-title");
+    if (ic) ic.textContent = icon;
+    if (tt) tt.textContent = title;
+    const tb = $("os-taskbar-active");
+    if (tb) tb.innerHTML = `<button class="pc-task-pill active" onclick="closeOsWindow()">${icon} ${escapeHtml(title)}</button>`;
+}
+
+window.closeStartMenu = function () {
+    const m = $("os-start-menu");
+    if (m) m.style.display = "none";
+};
+
+window.toggleStartMenu = function () {
+    const m = $("os-start-menu");
+    if (!m) return;
+    m.style.display = m.style.display === "flex" ? "none" : "flex";
+};
+
+window.closeOsWindow = function () {
+    window.closeStartMenu();
+    currentPage = "desktop";
+    if (miniGames.isRunning()) {
+        miniGames.stop();
+        gameState.taskActive = false;
+        gameState.taskProgress = 0;
+        renderTask();
+        updateWorkButtonState();
+    }
+    const shell = $("os-window-shell");
+    if (shell) shell.style.display = "none";
+    document.querySelectorAll(".page").forEach(p => p.classList.remove("active"));
+    const tb = $("os-taskbar-active");
+    if (tb) tb.innerHTML = `<span class="pc-task-hint">Робочий стіл Windows 98 SE • Натисніть на будь-яку іконку</span>`;
+    computerUI.renderDesktopIcons();
+};
+
+function updateOsTaskbarClock() {
+    const el = $("os-taskbar-clock");
+    if (!el) return;
+    const d = new Date();
+    el.textContent = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+setInterval(updateOsTaskbarClock, 15000);
+
 const computerUI = createComputerController({
     getGameState: () => gameState,
     saveGame: () => saveGame(),
-    markLocalCoinsChanged: () => markLocalCoinsChanged(),
-    getStatsSummary: () => ({
-        wallet: Math.max(0, Math.floor(Number(gameState.coins) || 0)),
-        myTreasury: getTotalOwnerTreasury(),
-        factoriesCount: MAP_PLOTS_BASE.filter(p => p.zone === "industrial" && getOwnedPlotData(p.id)?.building).length,
-        cityTreasury: Math.max(0, Math.floor(Number(cityGov?.treasury) || 0))
-    }),
+    openComputerPage: () => window.switchPage("computer"),
+    closeToDesktop: () => window.closeOsWindow(),
+    setWindowTitle: (icon, title) => setOsWindowHeader(icon, title),
     sfx,
-    showToast: (msg) => setGameStatus(msg),
-    showDialog: (t, m, i) => showDialog(t, m, i),
-    renderHUD: () => renderHUD()
+    showToast: (msg) => setGameStatus(msg)
 });
 
 window.switchPage = function (page) {
+    window.closeStartMenu();
+    if (!page || page === "desktop") {
+        window.closeOsWindow();
+        return;
+    }
     currentPage = page;
     if (page !== "work" && miniGames.isRunning()) {
         miniGames.stop();
@@ -6534,17 +6591,20 @@ window.switchPage = function (page) {
         renderTask();
         updateWorkButtonState();
     }
+    const shell = $("os-window-shell");
+    if (shell) shell.style.display = "flex";
+    const meta = OS_PAGE_META[page] || { icon: "🖥️", title: "Win98 Work" };
+    setOsWindowHeader(meta.icon, meta.title);
+
     document.querySelectorAll(".page").forEach(p => p.classList.remove("active"));
-    document.querySelectorAll(".tab-strip .tab").forEach(t => t.classList.remove("active"));
     const pe = $("page-" + page); if (pe) pe.classList.add("active");
-    const te = $("tabnav-" + page); if (te) te.classList.add("active");
     if (page === "leaderboard") { loadLeaderboard(); loadOnline(); }
     if (page === "shop") renderShop();
     if (page === "mail") renderMailPage();
     if (page === "politics") renderPoliticsPage();
     if (page === "map") {
         renderMap();
-        setTimeout(() => { if (leafletMap) leafletMap.invalidateSize(); }, 60);
+        setTimeout(() => { if (leafletMap) leafletMap.invalidateSize(); }, 80);
     }
     if (page === "bank") renderBank();
     if (page === "computer") computerUI.render();
