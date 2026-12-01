@@ -7,11 +7,12 @@ import {
     COURSES,
     MAP_BUILDINGS,
     MAP_PLOTS_BASE,
+    INDUSTRIAL_UPGRADES,
     BOHDAN_ACTIVE_MS,
     BOHDAN_CYCLE_MS,
     BOHDAN_CYCLE_EPOCH,
     WAVE_INTERVAL_MS
-} from "./config.js?v=8.0.1";
+} from "./config.js?v=8.1.0";
 
 export function formatNumber(n) {
     const sign = n < 0 ? "-" : "";
@@ -93,20 +94,37 @@ export function getSupplyUnitCost(buildingDef) {
     return Math.max(2, Math.round(baseCheck * 0.18));
 }
 
-export function getSupplyMaxCapacity(zone, buildingId) {
+export function getIndustrialUpgradeBonuses(ownedData) {
+    const upgs = (ownedData && ownedData.upgrades) ? ownedData.upgrades : {};
+    let outputBonus = 0;
+    let storageMult = 1;
+    INDUSTRIAL_UPGRADES.forEach(u => {
+        if (upgs[u.id]) {
+            outputBonus += Number(u.outputBonus) || 0;
+            storageMult += Number(u.storageMult) || 0;
+        }
+    });
+    return { outputBonus, storageMult };
+}
+
+export function getSupplyMaxCapacity(zone, buildingId, ownedData = null) {
     const zInfo = ZONE_INFO[zone];
     if (!zInfo || !buildingId) return 60;
     const idx = getBuildingTierIndex(zone, buildingId);
     if (zone === "commercial") return [80, 150, 240, 400][Math.max(0, idx)] || 80;
     if (zone === "residential") return [45, 85, 140, 220][Math.max(0, idx)] || 45;
-    return [70, 130, 210, 350][Math.max(0, idx)] || 70;
+    const base = [70, 130, 210, 350][Math.max(0, idx)] || 70;
+    const mult = ownedData ? getIndustrialUpgradeBonuses(ownedData).storageMult : 1;
+    return Math.round(base * mult);
 }
 
-export function getFinishedGoodsMaxCapacity(buildingId) {
+export function getFinishedGoodsMaxCapacity(buildingId, ownedData = null) {
     const zInfo = ZONE_INFO.industrial;
     if (!zInfo || !buildingId) return 120;
     const idx = getBuildingTierIndex("industrial", buildingId);
-    return [120, 220, 360, 600][Math.max(0, idx)] || 120;
+    const base = [120, 220, 360, 600][Math.max(0, idx)] || 120;
+    const mult = ownedData ? getIndustrialUpgradeBonuses(ownedData).storageMult : 1;
+    return Math.round(base * mult);
 }
 
 export function getBaseClientsPerHour(zone, buildingId) {

@@ -2,16 +2,17 @@
 import {
     ZONE_INFO,
     BUSINESS_UPGRADES,
+    INDUSTRIAL_UPGRADES,
     STATE_BOT_CANDIDATES,
     MAX_BOT_QUOTA_PER_PLOT
-} from "./config.js?v=8.0.1";
+} from "./config.js?v=8.1.0";
 import {
     formatNumberFull,
     formatDuration,
     escapeHtml,
     countPlotBots,
     getBotMinWage
-} from "./economy.js?v=8.0.1";
+} from "./economy.js?v=8.1.0";
 
 export function renderSimpleBusinessCard({
     plot,
@@ -34,7 +35,8 @@ export function renderSimpleBusinessCard({
     const treasury = Math.max(0, Number(owned.treasury) || 0);
     const isOrderProfitable = fin.ownerNetMargin >= 0;
     const upgs = owned.upgrades || {};
-    const ownedUpgCount = BUSINESS_UPGRADES.filter(u => upgs[u.id]).length;
+    const zoneUpgrades = isInd ? INDUSTRIAL_UPGRADES : BUSINESS_UPGRADES;
+    const ownedUpgCount = zoneUpgrades.filter(u => upgs[u.id]).length;
     const qPct = Math.min(100, Math.round((cs.current / Math.max(1, cs.max)) * 100));
     const sPct = Math.min(100, Math.round((sup.stock / Math.max(1, sup.maxStock)) * 100));
     const overCap = cs.current > cs.max;
@@ -124,7 +126,7 @@ export function renderSimpleBusinessCard({
     }
 
     // 3. Розвиток закладу (Покращення + Реклама в одному чистому розкривному блоці)
-    const upgCardsHtml = BUSINESS_UPGRADES.map(u => {
+    const upgCardsHtml = zoneUpgrades.map(u => {
         const isOwned = Boolean(upgs[u.id]);
         return `
             <div class="feature-item-card${isOwned ? " owned" : ""}">
@@ -208,27 +210,46 @@ export function renderSimpleBusinessCard({
                 ${supplyHtml}
             </div>
 
-            <!-- Спільна черга + Кнопка Розвитку (Покращення й Реклама) -->
-            <div class="simple-panel-box" style="background:#f4f8ff;border-color:#2980ff">
-                <div class="simple-step-title">
-                    <span>👥 Спільна черга (на ${wCount} роб.): <b>${cs.current} / ${cs.max}</b> (+${cs.perWave}/2хв • ${cs.perHour}/год)</span>
-                    <span>${cs.current >= cs.max ? (overCap ? "🔥 Реклама+" : "✓ Повна") : `🌊 +${cs.perWave} за <span class="js-wave-sec">${cs.nextClientSec}с</span>`}</span>
-                </div>
-                <div class="shared-pool-bar-wrap" style="height:10px"><div class="shared-pool-bar-fill${overCap ? " overcap" : ""}" style="width:${qPct}%"></div></div>
-                <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px">
-                    <span style="font-size:11px;color:#333">${cs.adActive ? `🔥 Реклама: <b>${escapeHtml(cs.adName)}</b> (ще ${formatDuration(cs.adRemainingMs)})` : `Покращень встановлено: <b>${ownedUpgCount}/4</b>`}</span>
-                    <button class="btn default" onclick="toggleBizGrowthPanel(${plot.id})" style="min-height:26px;padding:2px 10px;font-size:11px;font-weight:bold">
-                        ${growthExpanded ? "▲ Сховати Покращення і Рекламу" : "📈 Розвиток закладу (Покращення і Реклама) ▼"}
-                    </button>
-                </div>
-                ${growthExpanded ? `
-                    <div style="border-top:1px solid #90b0d0;padding-top:8px;margin-top:4px;display:flex;flex-direction:column;gap:8px">
-                        <div style="font-weight:bold;color:#000080;font-size:11px">📢 Реклама (швидкі клієнти в чергу, 100% окупність):</div>
-                        <div class="upgrade-ad-cards-grid">${adCardsHtml}</div>
-                        <div style="font-weight:bold;color:#000080;font-size:11px">🏗️ Постійні покращення (назавжди розширюють чергу):</div>
-                        <div class="upgrade-ad-cards-grid">${upgCardsHtml}</div>
+            <!-- ДЛЯ ПРОМЗОНИ: ВИРОБНИЦТВО СИРОВИНИ + МОДЕРНІЗАЦІЯ ЦЕХУ (БЕЗ ХВИЛЬ КЛІЄНТІВ І РЕКЛАМИ); ДЛЯ ІНШИХ: ЧЕРГА + РОЗВИТОК -->
+            <div class="simple-panel-box" style="background:${isInd ? "#f5fff6" : "#f4f8ff"};border-color:${isInd ? "#2e7d32" : "#2980ff"}">
+                ${isInd ? `
+                    <div class="simple-step-title">
+                        <span>🏭 Виробництво сировини (без хвиль клієнтів): <b>${2 + (sup.indOutputBonus || 0)}+ од./цикл</b>${sup.indOutputBonus > 0 ? ` <span style="color:#006400">(+${sup.indOutputBonus} від цеху)</span>` : ""}</span>
+                        <span>📦 Склад: <b>${sup.finishedStock} / ${sup.maxFinishedStock} од.</b></span>
                     </div>
-                ` : ""}
+                    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px">
+                        <span style="font-size:11px;color:#333">Модернізацій цеху: <b>${ownedUpgCount}/${zoneUpgrades.length}</b> • Клієнти не потрібні — продукцію закуповують бізнеси або Держзамовлення</span>
+                        <button class="btn default" onclick="toggleBizGrowthPanel(${plot.id})" style="min-height:26px;padding:2px 10px;font-size:11px;font-weight:bold">
+                            ${growthExpanded ? "▲ Сховати Модернізацію заводу" : `⚙️ Модернізація заводу (${ownedUpgCount}/${zoneUpgrades.length}) ▼`}
+                        </button>
+                    </div>
+                    ${growthExpanded ? `
+                        <div style="border-top:1px solid #86c78c;padding-top:8px;margin-top:4px;display:flex;flex-direction:column;gap:8px">
+                            <div style="font-weight:bold;color:#0b5e28;font-size:11px">⚙️ Модернізація виробництва (назавжди збільшує вихід сировини та склад):</div>
+                            <div class="upgrade-ad-cards-grid">${upgCardsHtml}</div>
+                        </div>
+                    ` : ""}
+                ` : `
+                    <div class="simple-step-title">
+                        <span>👥 Спільна черга (на ${wCount} роб.): <b>${cs.current} / ${cs.max}</b> (+${cs.perWave}/2хв • ${cs.perHour}/год)</span>
+                        <span>${cs.current >= cs.max ? (overCap ? "🔥 Реклама+" : "✓ Повна") : `🌊 +${cs.perWave} за <span class="js-wave-sec">${cs.nextClientSec}с</span>`}</span>
+                    </div>
+                    <div class="shared-pool-bar-wrap" style="height:10px"><div class="shared-pool-bar-fill${overCap ? " overcap" : ""}" style="width:${qPct}%"></div></div>
+                    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px">
+                        <span style="font-size:11px;color:#333">${cs.adActive ? `🔥 Реклама: <b>${escapeHtml(cs.adName)}</b> (ще ${formatDuration(cs.adRemainingMs)})` : `Покращень встановлено: <b>${ownedUpgCount}/${zoneUpgrades.length}</b>`}</span>
+                        <button class="btn default" onclick="toggleBizGrowthPanel(${plot.id})" style="min-height:26px;padding:2px 10px;font-size:11px;font-weight:bold">
+                            ${growthExpanded ? "▲ Сховати Покращення і Рекламу" : "📈 Розвиток закладу (Покращення і Реклама) ▼"}
+                        </button>
+                    </div>
+                    ${growthExpanded ? `
+                        <div style="border-top:1px solid #90b0d0;padding-top:8px;margin-top:4px;display:flex;flex-direction:column;gap:8px">
+                            <div style="font-weight:bold;color:#000080;font-size:11px">📢 Реклама (швидкі клієнти в чергу, 100% окупність):</div>
+                            <div class="upgrade-ad-cards-grid">${adCardsHtml}</div>
+                            <div style="font-weight:bold;color:#000080;font-size:11px">🏗️ Постійні покращення (назавжди розширюють чергу):</div>
+                            <div class="upgrade-ad-cards-grid">${upgCardsHtml}</div>
+                        </div>
+                    ` : ""}
+                `}
             </div>
 
             <!-- Працівники підприємства -->

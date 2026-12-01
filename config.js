@@ -1,5 +1,5 @@
 // ===== CONFIG.JS — Усі константи, баланс, будівлі, курси, мапа Ковеля (v8.0.0) =====
-export const APP_VERSION = "8.0.1";
+export const APP_VERSION = "8.1.0";
 export const SAVE_INTERVAL_MS = 5000;
 export const HEARTBEAT_MS = 30000;
 export const ONLINE_THRESHOLD_MS = 5 * 60 * 1000;
@@ -74,6 +74,12 @@ export const BUSINESS_UPGRADES = [
     { id: "ramp",     name: "♿ Пандус і доступність",     cost: 15000, clientBonus: 15, badge: "+15 місць черги", desc: "Безбар'єрний вхід. Назавжди додає +15 місць черги та прискорює хвилі (+60/год)." },
     { id: "cameras",  name: "📹 Камери безпеки і Wi-Fi",   cost: 24000, clientBonus: 20, badge: "+20 місць черги", desc: "Довіра клієнтів: +20 місць черги назавжди та +60..+90/год до потоку." },
     { id: "climate",  name: "❄️ Кондиціонер і зона очікування", cost: 38000, clientBonus: 25, badge: "+25 місць черги", desc: "Комфортне очікування: +25 місць черги назавжди та +90/год до потоку." }
+];
+
+export const INDUSTRIAL_UPGRADES = [
+    { id: "ind_line",      name: "⚙️ Автоматизована лінія",        cost: 1200, outputBonus: 1, storageMult: 0,    desc: "+1 од. готової продукції за кожен цикл виробництва" },
+    { id: "ind_warehouse", name: "📦 Розширений логістичний склад", cost: 2200, outputBonus: 0, storageMult: 0.60, desc: "+60% місткості складу готової продукції та сировини" },
+    { id: "ind_press",     name: "🏗️ Потужні верстати та преси",    cost: 4200, outputBonus: 2, storageMult: 0,    desc: "+2 од. готової продукції за кожен цикл виробництва" }
 ];
 
 export const BUSINESS_ADS = [
