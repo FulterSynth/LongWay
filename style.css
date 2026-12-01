@@ -3685,3 +3685,21 @@ body {
     flex-wrap: wrap;
     gap: 6px;
 }
+
+/* ===== v8.0.0 Simplified 1-Screen Business Cabinet ===== */
+.simple-biz-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+    gap: 8px;
+    margin-top: 6px;
+}
+.simple-panel-box {
+    background: #ffffff;
+    border: 1px solid #808080;
+    box-shadow: inset 1px 1px 0 #dfdfdf;
+    padding: 8px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    font-size: 11px;
+}

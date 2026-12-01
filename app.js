@@ -1,127 +1,31 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js";
 import { getDatabase, ref, set, get, child, update, onValue, runTransaction, push } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-database.js";
-import { MiniGameManager, sfx } from "./minigames.js?v=7.0.0";
-
-const APP_VERSION = "7.0.0";
-const SAVE_INTERVAL_MS = 5000;
-const HEARTBEAT_MS = 30000;
-const ONLINE_THRESHOLD_MS = 5 * 60 * 1000;
-const LEADERBOARD_LIMIT = 100;
-
-// Депозит у банку (1% в годину) та погодинний облік землі й будівель (3 600 000 мс)
-const HOUR_MS = 3600000;
-const DEPOSIT_RATE_PER_HOUR = 0.003; // +0.3% на годину
-
-// Глобальний цикл Богдана Поліщука ДЛЯ ВСІХ: 24 год продає перші 2 пром. курси (-10%), 24 год відпочиває (хмари, кола, Clash Royale)
-const BOHDAN_ACTIVE_MS = 24 * 60 * 60 * 1000;
-const BOHDAN_REST_MS = 24 * 60 * 60 * 1000;
-const BOHDAN_CYCLE_MS = BOHDAN_ACTIVE_MS + BOHDAN_REST_MS;
-const BOHDAN_CYCLE_EPOCH = Date.UTC(2026, 10, 16, 0, 0, 0);
-const BOHDAN_DISCOUNT_MULT = 0.90; // на 10% дешевше
-
-// Налаштування кулдаунів та покрокових замовлень для робіт гравців і підробітку
-const ORDER_STEPS_REQUIRED = 5;
-const PRIVATE_STEP_COOLDOWN_MS = 1600;   // 1.6 сек між діями одного замовлення
-const PRIVATE_ORDER_COOLDOWN_MS = 7000;  // 7 сек перерва після виконаного замовлення
-const MUNICIPAL_STEP_COOLDOWN_MS = 1200; // 1.2 сек між діями на муніципальному підробітку
-const MUNICIPAL_ORDER_COOLDOWN_MS = 4500;// 4.5 сек перерва після муніципального завдання
-const MUNICIPAL_TASK_REWARD = 5;         // Нагорода за розчищення ділянки двірником
-
-const PRIVATE_ORDER_STAGE_LABELS = [
-    "Крок 1/5: Прийняти замовлення клієнта",
-    "Крок 2/5: Підготувати товар / матеріали зі складу",
-    "Крок 3/5: Перевірити якість і комплектацію",
-    "Крок 4/5: Пробити чек (із допродажем) через касу",
-    "Крок 5/5: Видати готове замовлення клієнту"
-];
-
-const INDUSTRIAL_ORDER_STAGE_LABELS = [
-    "Крок 1/5: Завантажити первинну сировину на лінію",
-    "Крок 2/5: Запустити верстати / виробничий цех",
-    "Крок 3/5: Технічний контроль якості партії",
-    "Крок 4/5: Фасування та маркування готової продукції",
-    "Крок 5/5: Відвантажити готову продукцію на склад збуту"
-];
-
-function getStageLabelsForZone(zone) {
-    return zone === "industrial" ? INDUSTRIAL_ORDER_STAGE_LABELS : PRIVATE_ORDER_STAGE_LABELS;
-}
-
-const OWNER_ASSIGNED_TITLES = [
-    "Новачок",
-    "Робітник зміни",
-    "Старший зміни",
-    "Провідний фахівець",
-    "Керуючий філією",
-    "Права рука власника"
-];
-
-// ===== ДЕРЖАВНА БІРЖА ПРАЦІ: КВОТНІ ПРАЦІВНИКИ-БОТИ (v4.7.0) =====
-const BOT_ORDER_INTERVAL_MS = 75000; // Бот працює в ~6 разів повільніше за живого гравця (1 замовлення раз на 75 сек)
-const MAX_BOT_QUOTA_PER_PLOT = 1;    // Державна квота: максимум 1 бот на підприємство
-
-const STATE_BOT_CANDIDATES = [
-    { id: "bot_vasyl", name: "Василь_Бот_ЦЗ", title: "Квотний різноробочий", desc: "Звичайний різноробочий із ЦЗ. Повільний (75с/замовл.), без дипломів, мінімальна держставка." },
-    { id: "bot_petro", name: "Петро_Бот_ЦЗ",  title: "Квотний різноробочий", desc: "Звичайний різноробочий по квоті. Працює без бонусів — живий гравець у 6 разів швидший!" },
-    { id: "bot_ivan",  name: "Іван_Бот_ЦЗ",   title: "Квотний різноробочий", desc: "Звичайний різноробочий Ковельського ЦЗ для підстраховки, коли немає живих працівників." }
-];
-
-function getBotMinWage(buildingDef) {
-    const base = buildingDef ? buildingDef.defaultWage : 15;
-    // Мінімальна зарплата держбота на 25% вища за базову ставку об'єкта — нижче поставити не можна!
-    return Math.max(15, Math.round(base * 1.25));
-}
-
-function countPlotBots(ownedData) {
-    if (!ownedData || !ownedData.workers) return 0;
-    return Object.values(ownedData.workers).filter(w => w && w.isBot).length;
-}
-
-
-
-// ===== МІЖЗОНАЛЬНИЙ ЛАНЦЮЖОК ПОСТАЧАННЯ ТА СКЛАД ГОТОВОЇ ПРОДУКЦІЇ (v4.6.0) =====
-const ZONE_SUPPLY_NAMES = {
-    residential: "🧱 Будматеріали і запчастини (з Промзони)",
-    commercial:  "🥐 Їжа, випічка та товари легпрому (з Промзони)",
-    industrial:  "🔩 Первинна сировина (метал, борошно, тканина)"
-};
-
-const ZONE_ROLE_DESCRIPTIONS = {
-    residential: "🏡 Рідкі клієнти, але високий чек! Курси піднімають чек за майстерність. Закуповує матеріали в Промзоні.",
-    commercial:  "🏪 Масовий потік клієнтів, менший базовий чек. Курси дають допродаж (більше товарів у чеку) + потік. Купує їжу й товари в Легкій промзоні.",
-    industrial:  "🏭 Важка і Легка пром без вуличних клієнтів! Переробляє сировину на продукцію для Житлової і Комерційної зон. Курси збільшують вихід продукції (2 ➔ 4 од.)."
-};
-
-function getSupplyUnitCost(buildingDef) {
-    const baseCheck = buildingDef ? buildingDef.clickProfit : 24;
-    // Роздрібна собівартість закупівлі 1 одиниці сировини (~18% від базового чека)
-    return Math.max(2, Math.round(baseCheck * 0.18));
-}
-
-function getSupplyMaxCapacity(zone, buildingId) {
-    const zInfo = ZONE_INFO[zone];
-    if (!zInfo || !buildingId) return 60;
-    const idx = getBuildingTierIndex(zone, buildingId);
-    // У Комерції великий потік покупців, тому місткість складу більша; у Житловій зоні менше клієнтів, але дорогі замовлення
-    if (zone === "commercial") {
-        const comCaps = [80, 150, 240, 400];
-        return comCaps[Math.max(0, idx)] || 80;
-    }
-    if (zone === "residential") {
-        const resCaps = [45, 85, 140, 220];
-        return resCaps[Math.max(0, idx)] || 45;
-    }
-    const indCaps = [70, 130, 210, 350];
-    return indCaps[Math.max(0, idx)] || 70;
-}
-
-function getFinishedGoodsMaxCapacity(buildingId) {
-    const zInfo = ZONE_INFO.industrial;
-    if (!zInfo || !buildingId) return 120;
-    const idx = getBuildingTierIndex("industrial", buildingId);
-    const caps = [120, 220, 360, 600];
-    return caps[Math.max(0, idx)] || 120;
-}
+import { MiniGameManager, sfx } from "./minigames.js?v=8.0.0";
+import {
+    APP_VERSION, SAVE_INTERVAL_MS, HEARTBEAT_MS, ONLINE_THRESHOLD_MS, LEADERBOARD_LIMIT,
+    HOUR_MS, DEPOSIT_RATE_PER_HOUR,
+    BOHDAN_ACTIVE_MS, BOHDAN_REST_MS, BOHDAN_CYCLE_MS, BOHDAN_CYCLE_EPOCH, BOHDAN_DISCOUNT_MULT,
+    ORDER_STEPS_REQUIRED, PRIVATE_STEP_COOLDOWN_MS, PRIVATE_ORDER_COOLDOWN_MS,
+    MUNICIPAL_STEP_COOLDOWN_MS, MUNICIPAL_ORDER_COOLDOWN_MS, MUNICIPAL_TASK_REWARD,
+    PRIVATE_ORDER_STAGE_LABELS, INDUSTRIAL_ORDER_STAGE_LABELS, OWNER_ASSIGNED_TITLES,
+    BOT_ORDER_INTERVAL_MS, MAX_BOT_QUOTA_PER_PLOT, MAX_BOT_OFFLINE_MS, STATE_BOT_CANDIDATES,
+    ZONE_SUPPLY_NAMES, ZONE_ROLE_DESCRIPTIONS, BUSINESS_UPGRADES, BUSINESS_ADS, WAVE_INTERVAL_MS,
+    DEFAULT_CITY_TAX_POLICY, ELECTION_DURATION_MS, MAYOR_TERM_MS, MAYOR_MIN_CAPITAL,
+    MAYOR_MAX_CONSECUTIVE_TERMS, CITY_UPKEEP_PER_HOUR, MAYOR_SALARY_PER_HOUR,
+    REZONE_PLOT_COST, IMPEACHMENT_VOTES_REQUIRED,
+    COURSES, JOBS, ZONE_INFO, LEGACY_IND_BUILDINGS, DOBRE_MENU,
+    KOVEL_CENTER, KOVEL_BOUNDS, MAP_BUILDINGS, MAP_PLOTS_BASE, firebaseConfig
+} from "./config.js?v=8.0.0";
+import {
+    formatNumber, formatNumberFull, formatTimeAgo, formatDuration, escapeHtml,
+    formatPlotCoords, getStageLabelsForZone, getBotMinWage, countPlotBots,
+    getBuildingTierIndex, getBuildingDef, getSupplyUnitCost, getSupplyMaxCapacity,
+    getFinishedGoodsMaxCapacity, getBaseClientsPerHour, getCommercialStaffFlowBonus,
+    getCurrentWaveSecLeft, getWorkerZoneSkillBonusPct, geoDistMeters,
+    getBuildingProximityBonus, getDensityBonus, getPlotNeighbors,
+    countOwnedNeighbors, calcPlotPrice, getBohdanGlobalSchedule, createDefaultCityGov
+} from "./economy.js?v=8.0.0";
+import { renderSimpleBusinessCard } from "./business_ui.js?v=8.0.0";
 
 function getPlotSupplyState(plot, ownedData) {
     if (!plot || !ownedData || !ownedData.building) {
@@ -264,54 +168,6 @@ async function pullB2BAutoSupplyFromFactory(factoryPlotId, unitsRequested, b2bUn
 }
 
 // ===== СИСТЕМА ПОТОКУ КЛІЄНТІВ, ПЕРМАНЕНТНОЇ ІНФРАСТРУКТУРИ ТА ТИМЧАСОВОЇ РЕКЛАМИ (v4.3.0) =====
-const BUSINESS_UPGRADES = [
-    { id: "parking",  name: "🅿️ Власна парковка",          cost: 12000, clientBonus: 15, badge: "+15 місць черги", desc: "Зручний паркінг біля закладу. Назавжди розширює місткість черги на +15 місць і прискорює 2-хвилинні хвилі (+60/год)." },
-    { id: "ramp",     name: "♿ Пандус і доступність",     cost: 15000, clientBonus: 15, badge: "+15 місць черги", desc: "Безбар'єрний вхід для маломобільних груп і візочків. Назавжди додає +15 місць черги та прискорює хвилі (+60/год)." },
-    { id: "cameras",  name: "📹 Камери безпеки і Wi-Fi",   cost: 24000, clientBonus: 20, badge: "+20 місць черги", desc: "Відеоспостереження й безкоштовний Wi-Fi підвищують довіру: +20 місць черги та +60..+90/год до потоку." },
-    { id: "climate",  name: "❄️ Кондиціонер і зона очікування", cost: 38000, clientBonus: 25, badge: "+25 місць черги", desc: "Комфортний клімат-контроль і м'які місця очікування. Назавжди додає +25 місць черги та +90/год до потоку." }
-];
-
-const BUSINESS_ADS = [
-    { id: "flyers", name: "📢 Промоутери з листівками біля ЦУМу", durationMs: 3600000,  hours: 1, multPct: 50,  instantClients: 20, costFactor: 0.55, badge: "+20 одразу та +50%/год (1 год)", desc: "Роздача флаєрів у центрі Ковеля. Миттєво додає +20 спільних клієнтів у чергу (вже окупає рекламу!) і прискорює спільний потік на +50% на 1 годину." },
-    { id: "radio",  name: "📻 Рекламний ролик на Радіо Ковель",   durationMs: 7200000,  hours: 2, multPct: 80,  instantClients: 45, costFactor: 0.52, badge: "+45 одразу та +80%/год (2 год)", desc: "Щогодинні ефіри на місцевому радіо. Миттєво приводить +45 спільних клієнтів у чергу та прискорює потік на +80% протягом 2 годин." },
-    { id: "social", name: "📱 Таргетована реклама в Instagram/FB", durationMs: 10800000, hours: 3, multPct: 120, instantClients: 90, costFactor: 0.48, badge: "+90 одразу та +120%/год (3 год)", desc: "Масштабний таргетинг на все місто. Миттєво додає +90 спільних клієнтів у чергу та збільшує погодинний потік у 2.2 раза (+120%) на 3 години!" }
-];
-
-function getBaseClientsPerHour(zone, buildingId) {
-    const zInfo = ZONE_INFO[zone];
-    if (!zInfo || !buildingId) return 15;
-    const idx = getBuildingTierIndex(zone, buildingId);
-    if (zone === "residential") {
-        const resRates = [10, 18, 30, 48];
-        return resRates[Math.max(0, idx)] || 10;
-    }
-    if (zone === "commercial") {
-        const comRates = [28, 52, 90, 145];
-        return comRates[Math.max(0, idx)] || 28;
-    }
-    const indRates = [24, 42, 72, 120];
-    return indRates[Math.max(0, idx)] || 24;
-}
-
-function getCommercialStaffFlowBonus(ownedData) {
-    if (!ownedData || !ownedData.workers) return 0;
-    let flowAdd = 0;
-    Object.values(ownedData.workers).forEach(w => {
-        const list = Array.isArray(w?.completedCourses) ? w.completedCourses : [];
-        list.forEach(cid => {
-            const c = COURSES.find(x => x.id === cid && x.category === "commercial");
-            if (c && c.flowBonus) flowAdd += c.flowBonus;
-        });
-    });
-    return Math.min(80, flowAdd);
-}
-
-const WAVE_INTERVAL_MS = 120000; // Подовжена хвиля клієнтів (раз на 120 секунд = 2 хвилини)!
-
-function getCurrentWaveSecLeft() {
-    return Math.max(1, 120 - Math.floor((Date.now() % WAVE_INTERVAL_MS) / 1000));
-}
-
 function getPlotClientsState(plot, ownedData) {
     if (!plot || !ownedData || !ownedData.building) {
         return { current: 0, max: 0, perHour: 0, perWave: 0, currentWaveMin: 0, rawCap: 0, adActive: false, adRemainingMs: 0, nextClientSec: 0, secPerClient: 120, workersCount: 0, clientsPerWorkerPerHour: 0, comStaffFlowBonus: 0 };
@@ -443,51 +299,6 @@ function buildSharedClientsBannerHtml(plot, owned, cs) {
     `;
 }
 
-const DEFAULT_CITY_TAX_POLICY = {
-    residential: { turnoverTaxPct: 8,  landTaxPct: 0.4 },
-    commercial:  { turnoverTaxPct: 12, landTaxPct: 0.5 },
-    industrial:  { turnoverTaxPct: 16, landTaxPct: 0.6 },
-    updatedAt: 0,
-    updatedBy: "Міська рада Ковеля"
-};
-
-// ===== СИСТЕМА МІСЬКОЇ РАДИ, ВИБОРІВ МЕРА ТА МІСЬКОЇ КАЗНИ (v7.0.0) =====
-const ELECTION_DURATION_MS = 24 * 60 * 60 * 1000;      // 24 години на подачу заявок і голосування
-const MAYOR_TERM_MS = 14 * 24 * 60 * 60 * 1000;        // 14 днів (2 тижні) каденція мера
-const MAYOR_MIN_CAPITAL = 25000;                       // Мінімальний капітал (гаманець + депозит) для балотування
-const MAYOR_MAX_CONSECUTIVE_TERMS = 2;                 // Максимум 2 терміни поспіль
-const CITY_UPKEEP_PER_HOUR = 450;                      // Щогодинне забезпечення міста (дороги, освітлення, двірники)
-const MAYOR_SALARY_PER_HOUR = 250;                     // Офіційна зарплата мера з міської казни
-const REZONE_PLOT_COST = 10000;                        // Вартість перезонування 1 вільної ділянки з міської казни
-const IMPEACHMENT_VOTES_REQUIRED = 3;                  // Голосів гравців для імпічменту мера
-
-function createDefaultCityGov() {
-    return {
-        phase: "none", // "none" | "election" | "active"
-        treasury: 20000,
-        inDeficit: false,
-        lastUpkeepAt: Date.now(),
-        mayor: null,
-        termStartAt: 0,
-        termEndAt: 0,
-        lastSalaryClaimAt: 0,
-        lastMayor: null,
-        consecutiveTerms: 0,
-        termStats: {
-            taxCollected: 0,
-            upkeepSpent: 0,
-            salaryPaid: 0,
-            stolenTotal: 0,
-            rezonedCount: 0,
-            deficitHours: 0
-        },
-        impeachVotes: {},
-        election: null,
-        lastTermReport: null,
-        zoneOverrides: {}
-    };
-}
-
 let cityTaxPolicy = JSON.parse(JSON.stringify(DEFAULT_CITY_TAX_POLICY));
 let cityGov = createDefaultCityGov();
 let policyListener = null;
@@ -530,197 +341,6 @@ function depositToCityTreasury(taxAmount) {
 
 // ВИМОГА 1: ІТ-курси повернуто точно як було раніше (800, 3500, 9000, 22000, 45000, 90000),
 // а курси Житлової, Комерційної та Промислової зон розділені й усі дешевші за ІТ (< 800 💰)!
-const COURSES = [
-    // 1. ІТ-курси (КовельКорп — проходяться строго по черзі!)
-    { id: "basics", category: "it", name: "Основи програмування", price: 800, durationMs: 3600000, boost: 10, zoneBoost: 0, desc: "Крок 1: Базовий курс для вступу в КовельКорп" },
-    { id: "algorithms", category: "it", name: "Алгоритми та структури даних", price: 3500, durationMs: 10800000, boost: 15, zoneBoost: 0, desc: "Крок 2: Потрібен для звання Junior QA та Junior Developer" },
-    { id: "cleancode", category: "it", name: "Clean Code (книга)", price: 9000, durationMs: 18000000, boost: 20, zoneBoost: 0, desc: "Крок 3: Потрібен для звання Middle Developer" },
-    { id: "sysdesign", category: "it", name: "Системний дизайн", price: 22000, durationMs: 28800000, boost: 25, zoneBoost: 0, desc: "Крок 4: Потрібен для звання Senior Developer" },
-    { id: "leadership", category: "it", name: "Лідерство і менеджмент", price: 45000, durationMs: 43200000, boost: 30, zoneBoost: 0, desc: "Крок 5: Потрібен для звання Team Lead" },
-    { id: "architecture", category: "it", name: "Архітектура високих навантажень", price: 90000, durationMs: 64800000, boost: 40, zoneBoost: 0, desc: "Крок 6: Потрібен для звання Tech Lead та CTO" },
-
-    // 2. Курси Житлової зони: мало клієнтів, але кожне замовлення дороге! Курси піднімають чек за майстерність (+6%..+27%, до +78%)
-    { id: "res_plumber", category: "residential", name: "Сантехніка та водопровід ОСББ", price: 450, durationMs: 900000, boost: 0, zoneBoost: 6, desc: "Якісний ремонт труб та вузлів: піднімає чек рідкісного клієнта на +6% у Житловій зоні" },
-    { id: "res_electric", category: "residential", name: "Електромонтаж побутових мереж", price: 1200, durationMs: 1800000, boost: 0, zoneBoost: 10, desc: "Складна проводка та автоматика таунхаусів: +10% до чека замовлення у Житловій зоні" },
-    { id: "res_landscape", category: "residential", name: "Благоустрій двору та озеленення", price: 2800, durationMs: 2700000, boost: 0, zoneBoost: 15, desc: "Комплексний догляд за житловими кварталами: +15% до чека у Житловій зоні" },
-    { id: "res_repair", category: "residential", name: "Майстер ремонту квартир під ключ", price: 5500, durationMs: 3600000, boost: 0, zoneBoost: 20, desc: "Капітальний ремонт та утеплення фасадів: +20% до чека у Житловій зоні" },
-    { id: "res_osbb", category: "residential", name: "Управління ОСББ та інженерія ЖК", price: 9500, durationMs: 5400000, boost: 0, zoneBoost: 27, desc: "Диплом головного інженера ЖК: +27% до вартості замовлення у Житловій зоні" },
-
-    // 3. Курси Комерційної зони: великий потік покупців! Курси вчать продавати БІЛЬШЕ товарів в одні руки (допродаж) і притягують нових клієнтів
-    { id: "com_cashier", category: "commercial", name: "Касова справа та швидкий допродаж", price: 550, durationMs: 900000, boost: 0, zoneBoost: 6, flowBonus: 3, desc: "Пропозиція дрібниць на касі: клієнт купує на +6% більше товарів за раз, +3 клієнти/год у чергу" },
-    { id: "com_barista", category: "commercial", name: "Бариста, піцайоло та комбо-меню", price: 1500, durationMs: 1800000, boost: 0, zoneBoost: 10, flowBonus: 4, desc: "Продаж комбо-наборів (кава + випічка/піца): клієнт бере на +10% більше, +4 клієнти/год" },
-    { id: "res_trade", category: "commercial", name: "Товарознавство та гарячі полиці", price: 3400, durationMs: 2700000, boost: 0, zoneBoost: 15, flowBonus: 5, desc: "Грамотний мерчандайзинг: покупець бере на +15% більше позицій у кошик, +5 клієнтів/год" },
-    { id: "com_marketing", category: "commercial", name: "Торговий маркетинг і Upsell-продажі", price: 6800, durationMs: 3600000, boost: 0, zoneBoost: 20, flowBonus: 6, desc: "Мистецтво переконання: продаєте на +20% більше товару в одні руки, +6 клієнтів/год" },
-    { id: "com_admin", category: "commercial", name: "Топ-менеджер ТРЦ та роздрібних мереж", price: 12000, durationMs: 5400000, boost: 0, zoneBoost: 27, flowBonus: 8, desc: "Клієнти набирають повні кошики (+27% до обсягу покупки) і +8 клієнтів/год у заклад!" },
-
-    // 4. Курси Промислової зони: НЕ роздувають ціну з повітря, а збільшують ВИХІД ГОТОВОЇ ПРОДУКЦІЇ з тієї ж 1 од. сировини (від 2.0 до 4.0 од.!)
-    { id: "ind_safety", category: "industrial", name: "Охорона праці та безвідходний розкрій", price: 650, durationMs: 900000, boost: 0, zoneBoost: 10, isWelding: true, bohdanOffer: true, desc: "Менше браку в цеху: виробляєте на +10% більше одиниць готової продукції з тієї ж сировини!" },
-    { id: "ind_welding", category: "industrial", name: "Електрогазозварювання (MIG/MAG) і штамп", price: 1800, durationMs: 1800000, boost: 0, zoneBoost: 15, isWelding: true, bohdanOffer: true, desc: "Швидкісне виготовлення деталей і партій: +15% до виходу готової продукції за зміну!" },
-    { id: "ind_forklift", category: "industrial", name: "Аргонодугове зварювання (TIG) та лінії", price: 4200, durationMs: 2700000, boost: 0, zoneBoost: 20, isWelding: true, desc: "Точна робота на конвеєрі: +20% більше готової продукції з кожної одиниці сировини!" },
-    { id: "ind_cnc", category: "industrial", name: "Оператор верстатів з ЧПК і ліній легпрому", price: 8500, durationMs: 3600000, boost: 0, zoneBoost: 25, isWelding: true, desc: "Автоматизований випуск матеріалів та їжі: +25% до виходу готової продукції за цикл!" },
-    { id: "ind_chief", category: "industrial", name: "Головний технолог заводу і комбінату", price: 15000, durationMs: 5400000, boost: 0, zoneBoost: 30, isWelding: true, desc: "Вища кваліфікація: +30% випуску продукції (разом усі 5 курсів подвоюють вихід: 4 од. замість 2!)" }
-];
-
-const JOBS = [
-    { name: "Стажер", pay: 1, xpNeeded: 500, taskClicks: 10, taskReward: 5, creditLimit: 15000, reqCourse: "basics" },
-    { name: "Оператор підтримки", pay: 3, xpNeeded: 1500, taskClicks: 15, taskReward: 18, creditLimit: 35000, reqCourse: "basics" },
-    { name: "Junior QA", pay: 8, xpNeeded: 4000, taskClicks: 22, taskReward: 60, creditLimit: 75000, reqCourse: "algorithms" },
-    { name: "Junior Developer", pay: 20, xpNeeded: 10000, taskClicks: 30, taskReward: 180, creditLimit: 150000, reqCourse: "algorithms" },
-    { name: "Middle Developer", pay: 50, xpNeeded: 25000, taskClicks: 40, taskReward: 500, creditLimit: 350000, reqCourse: "cleancode" },
-    { name: "Senior Developer", pay: 120, xpNeeded: 60000, taskClicks: 55, taskReward: 1500, creditLimit: 800000, reqCourse: "sysdesign" },
-    { name: "Team Lead", pay: 300, xpNeeded: 150000, taskClicks: 75, taskReward: 4500, creditLimit: 1800000, reqCourse: "leadership" },
-    { name: "Tech Lead", pay: 700, xpNeeded: 400000, taskClicks: 100, taskReward: 12000, creditLimit: 4000000, reqCourse: "architecture" },
-    { name: "CTO", pay: 1500, xpNeeded: 0, taskClicks: 140, taskReward: 35000, creditLimit: 10000000, reqCourse: "architecture" }
-];
-
-// Асиметричні будівлі 3 зон (у Промзоні поєднано Важку пром для будматеріалів і Легку/Харчову пром для товарів і їжі!)
-const ZONE_INFO = {
-    residential: {
-        name: "🏡 Житлова зона",
-        shortName: "Житлова",
-        basePrice: 15000,
-        fillFree: "#2ecc71",
-        borderFree: "#0b5e28",
-        desc: "Клієнтів небагато (10–48/год), зате кожне замовлення має високий чек! Споживає будматеріали з Промзони. Курси підвищують чек замовлення.",
-        buildings: [
-            { id: "kiosk", name: "Комунальна майстерня двору (ЖЕК)", icon: "🛠️", cost: 22000, income: 250, defaultWage: 15, clickProfit: 32 },
-            { id: "house", name: "Дуплекси та Таунхаус-кооператив", icon: "🏘️", cost: 60000, income: 680, defaultWage: 30, clickProfit: 68 },
-            { id: "apartments", name: "Житловий комплекс «Турія-Парк» (ОСББ)", icon: "🏢", cost: 150000, income: 1750, defaultWage: 62, clickProfit: 140 },
-            { id: "res_elite", name: "Елітний мікрорайон «Ковель-Резиденс»", icon: "🏰", cost: 360000, income: 4300, defaultWage: 130, clickProfit: 290 }
-        ]
-    },
-    commercial: {
-        name: "🏪 Комерційна зона",
-        shortName: "Комерційна",
-        basePrice: 55000,
-        fillFree: "#2980ff",
-        borderFree: "#003080",
-        desc: "Базовий чек менший, але величезний потік покупців (28–145/год)! Закуповує їжу та товари у Легкої промзони. Курси дають допродаж (більше товарів у чеку).",
-        buildings: [
-            { id: "cafe", name: "Пекарня та Міні-маркет «Свіжа випічка»", icon: "🥐", cost: 75000, income: 880, defaultWage: 24, clickProfit: 48 },
-            { id: "mall", name: "Ресторан-Піцерія «Класік»", icon: "🍕", cost: 210000, income: 2500, defaultWage: 55, clickProfit: 110 },
-            { id: "it_hub", name: "Гіпермаркет та Торговий Пасаж", icon: "🛒", cost: 520000, income: 6800, defaultWage: 125, clickProfit: 245 },
-            { id: "com_plaza", name: "ТРЦ «Ковель-Плаза» & Бізнес-Хол", icon: "🏬", cost: 1150000, income: 15500, defaultWage: 260, clickProfit: 510 }
-        ]
-    },
-    industrial: {
-        name: "🏭 Промислова зона",
-        shortName: "Промислова",
-        basePrice: 180000,
-        fillFree: "#ff7722",
-        borderFree: "#7a2200",
-        desc: "Розвилка на 2 гілки: 🟩 Тяжка пром (для 🏡 Житлових зон) або 🟦 Легка пром (для 🏪 Комерційних зон). Курси збільшують вихід продукції (2 ➔ 4 од.).",
-        buildings: [
-            // 🟩 ЗЕЛЕНА ГІЛКА: Тяжка промисловість (постачає будматеріали в 🏡 Житлову зону)
-            { id: "auto_weld",      indBranch: "heavy", targetZone: "residential", name: "Зварювальний цех і Металопрокат", icon: "🔧", cost: 220000,  income: 2900,  defaultWage: 88,  clickProfit: 170, indType: "🟩 Тяжка пром (для Жилої)", productOutput: "🧱 Металоконструкції, труби й запчастини" },
-            { id: "heavy_concrete", indBranch: "heavy", targetZone: "residential", name: "Цегельно-бетонний завод",         icon: "🧱", cost: 580000,  income: 7800,  defaultWage: 195, clickProfit: 380, indType: "🟩 Тяжка пром (для Жилої)", productOutput: "🧱 Будматеріали, цегла й бетон для ЖК" },
-            { id: "heavy_plant",    indBranch: "heavy", targetZone: "residential", name: "Завод «КовельТяжМаш»",            icon: "🏭", cost: 1450000, income: 19500, defaultWage: 400, clickProfit: 790, indType: "🟩 Тяжка пром (для Жилої)", productOutput: "🏗️ Інженерні вузли й будматеріали оптом" },
-
-            // 🟦 СИНЯ ГІЛКА: Харчова та легка промисловість (постачає продукти, їжу й товари в 🏪 Комерційну зону)
-            { id: "light_bakery",   indBranch: "light", targetZone: "commercial",  name: "Млин і Пекарський цех",               icon: "🥖", cost: 220000,  income: 2900,  defaultWage: 88,  clickProfit: 170, indType: "🟦 Легка / Харчова пром (для Комерції)", productOutput: "🥐 Борошно, тісто та свіжа випічка" },
-            { id: "light_textile",  indBranch: "light", targetZone: "commercial",  name: "Продовольчий комбінат «КовельСмак»",  icon: "🧀", cost: 580000,  income: 7800,  defaultWage: 195, clickProfit: 380, indType: "🟦 Легка / Харчова пром (для Комерції)", productOutput: "🧀 Сир, соуси, напівфабрикати й напої" },
-            { id: "light_pack",     indBranch: "light", targetZone: "commercial",  name: "Продовольчо-товарна база «КовельЛегПром»", icon: "📦", cost: 1450000, income: 19500, defaultWage: 400, clickProfit: 790, indType: "🟦 Легка / Харчова пром (для Комерції)", productOutput: "🛒 Продукти, напої, упаковка й товари для ТРЦ" }
-        ]
-    }
-};
-
-// Меню кафе "DOBRE" (вул. Косачів, 4а)
-const DOBRE_MENU = [
-    {
-        id: "pepperoni",
-        name: "🍕 Піца Пепероні",
-        price: 20,
-        desc: "Гаряча піца з пепероні просто для душі! Особливих бонусів не дає — чисто прікольчік.",
-        effect: "fun_only"
-    },
-    {
-        id: "espresso",
-        name: "☕ Еспресо «DOBRE»",
-        price: 25,
-        desc: "Миттєво знімає перерву (кулдаун) на роботі — одразу беріть наступне замовлення!",
-        effect: "reset_cooldown"
-    },
-    {
-        id: "croissant",
-        name: "🥐 Капучино + Французький круасан",
-        price: 120,
-        desc: "Знімає кулдаун роботи та скорочує час навчання на поточному курсі на 10 хвилин!",
-        effect: "boost_course_10m"
-    },
-    {
-        id: "lunch",
-        name: "🍲 Фірмовий ланч «DOBRE на Косачів, 4а»",
-        price: 340,
-        desc: "Повний заряд бадьорості: знімає кулдаун роботи та скорочує час поточного курсу на 35 хвилин!",
-        effect: "boost_course_35m"
-    }
-];
-
-const KOVEL_CENTER = [51.2135, 24.7060];
-const KOVEL_BOUNDS = [
-    [51.1860, 24.6480],
-    [51.2420, 24.7620]
-];
-
-// ВИМОГА 5: Вулиця Косачів, 4а — там знаходиться кафе "DOBRE", так само як дім Поліщука (видно на макс. зумі!)
-const MAP_BUILDINGS = [
-    { id: "bank", name: "КовельБанк 98", icon: "🏦", cls: "bank", lat: 51.2121, lng: 24.7102, sub: "Кредити та Депозити", secretZoom: false },
-    { id: "corp", name: "КовельКорп", icon: "🏢", cls: "corp", lat: 51.2208, lng: 24.7120, sub: "IT-Корпорація", secretZoom: false },
-    { id: "bohdan", name: "Дім Богдана Поліщука", icon: "👨‍🏭", cls: "bohdan", lat: 51.2226, lng: 24.7392, sub: "вул. Миколайчука, 100", secretZoom: true },
-    { id: "dobre", name: 'Кафе "DOBRE"', icon: "☕", cls: "dobre", lat: 51.2149, lng: 24.7114, sub: "вул. Косачів, 4а", secretZoom: true }
-];
-
-const MAP_PLOTS_BASE = [
-    { id: 0,  zone: "commercial",  name: "Незалежності (ЦУМ)",       lat: 51.2138, lng: 24.7055, dLat: 0.0010, dLng: 0.0017 },
-    { id: 1,  zone: "commercial",  name: "Парк Шевченка (Набережна)",lat: 51.2142, lng: 24.7001, dLat: 0.0011, dLng: 0.0018 },
-    { id: 4,  zone: "commercial",  name: "Привокзальна площа",       lat: 51.2220, lng: 24.7152, dLat: 0.0010, dLng: 0.0017 },
-    { id: 5,  zone: "commercial",  name: "Автовокзал Ковель",        lat: 51.2194, lng: 24.7082, dLat: 0.0010, dLng: 0.0017 },
-    { id: 6,  zone: "commercial",  name: "Бульвар Лесі Українки",    lat: 51.2168, lng: 24.7138, dLat: 0.0010, dLng: 0.0017 },
-    { id: 16, zone: "commercial",  name: "Незалежності 73 (Ратуша)", lat: 51.2128, lng: 24.7068, dLat: 0.0009, dLng: 0.0016 },
-    { id: 17, zone: "commercial",  name: "Незалежності 101 (Пасаж)", lat: 51.2133, lng: 24.7026, dLat: 0.0010, dLng: 0.0016 },
-    { id: 18, zone: "commercial",  name: "Незалежності 140",         lat: 51.2145, lng: 24.6968, dLat: 0.0010, dLng: 0.0017 },
-    { id: 19, zone: "commercial",  name: "Театральна площа",         lat: 51.2155, lng: 24.7062, dLat: 0.0010, dLng: 0.0017 },
-    { id: 20, zone: "commercial",  name: "Ветеранів (Торгова)",      lat: 51.2182, lng: 24.7105, dLat: 0.0010, dLng: 0.0017 },
-    { id: 21, zone: "commercial",  name: "Привокзальний Ринок",      lat: 51.2235, lng: 24.7118, dLat: 0.0010, dLng: 0.0017 },
-    { id: 22, zone: "commercial",  name: "Сагайдачного (Центр)",     lat: 51.2198, lng: 24.7042, dLat: 0.0010, dLng: 0.0017 },
-    { id: 23, zone: "commercial",  name: "Володимирська 15 (Плаза)", lat: 51.2156, lng: 24.6942, dLat: 0.0010, dLng: 0.0017 },
-    { id: 24, zone: "commercial",  name: "Міський Пляж (Турія)",     lat: 51.2165, lng: 24.6995, dLat: 0.0010, dLng: 0.0017 },
-    { id: 25, zone: "commercial",  name: "Варшавський Маркет",       lat: 51.2060, lng: 24.6855, dLat: 0.0011, dLng: 0.0019 },
-    { id: 9,  zone: "industrial",  name: "Завод Ковельсільмаш",      lat: 51.2047, lng: 24.7203, dLat: 0.0014, dLng: 0.0024 },
-    { id: 11, zone: "industrial",  name: "Володимирська 100 (База)", lat: 51.2081, lng: 24.6815, dLat: 0.0014, dLng: 0.0024 },
-    { id: 12, zone: "industrial",  name: "Варшавський Промвузол",    lat: 51.2022, lng: 24.6695, dLat: 0.0014, dLng: 0.0024 },
-    { id: 13, zone: "industrial",  name: "Володимирська 150 (Митниця)", lat: 51.1992, lng: 24.6765, dLat: 0.0014, dLng: 0.0024 },
-    { id: 26, zone: "industrial",  name: "Локомотивне Депо Ковель",  lat: 51.2248, lng: 24.7185, dLat: 0.0014, dLng: 0.0024 },
-    { id: 27, zone: "industrial",  name: "Вагонне Депо (Колії)",     lat: 51.2268, lng: 24.7065, dLat: 0.0014, dLng: 0.0024 },
-    { id: 28, zone: "industrial",  name: "Брестська Промбаза",       lat: 51.2292, lng: 24.6938, dLat: 0.0014, dLng: 0.0024 },
-    { id: 29, zone: "industrial",  name: "Льонозавод (Промзона)",    lat: 51.2135, lng: 24.7425, dLat: 0.0014, dLng: 0.0024 },
-    { id: 30, zone: "industrial",  name: "Термінал Ватутіна",        lat: 51.2242, lng: 24.7295, dLat: 0.0014, dLng: 0.0024 },
-    { id: 31, zone: "industrial",  name: "Західний Логістик-Парк",   lat: 51.2115, lng: 24.6685, dLat: 0.0014, dLng: 0.0024 },
-    { id: 32, zone: "industrial",  name: "Південний Елеватор",       lat: 51.1965, lng: 24.7115, dLat: 0.0014, dLng: 0.0024 },
-    { id: 2,  zone: "residential", name: "Володимирська 5",          lat: 51.2166, lng: 24.6908, dLat: 0.0011, dLng: 0.0019 },
-    { id: 3,  zone: "residential", name: "Заріччя (берег Турії)",    lat: 51.2192, lng: 24.6965, dLat: 0.0011, dLng: 0.0019 },
-    { id: 7,  zone: "residential", name: "Грушевського 1",           lat: 51.2105, lng: 24.7048, dLat: 0.0011, dLng: 0.0019 },
-    { id: 8,  zone: "residential", name: "Черемушки (Центр)",        lat: 51.2087, lng: 24.7140, dLat: 0.0011, dLng: 0.0020 },
-    { id: 10, zone: "residential", name: "Коновальця (Квартал)",     lat: 51.2209, lng: 24.7255, dLat: 0.0011, dLng: 0.0020 },
-    { id: 14, zone: "residential", name: "Воля-Ковельська",          lat: 51.1945, lng: 24.6992, dLat: 0.0013, dLng: 0.0022 },
-    { id: 15, zone: "residential", name: "Набережна Водосховища",    lat: 51.2055, lng: 24.6960, dLat: 0.0012, dLng: 0.0020 },
-    { id: 33, zone: "residential", name: "вул. Стуса 17",            lat: 51.2172, lng: 24.7295, dLat: 0.0010, dLng: 0.0018 },
-    { id: 34, zone: "residential", name: "вул. Стуса 37",            lat: 51.2181, lng: 24.7332, dLat: 0.0010, dLng: 0.0018 },
-    { id: 35, zone: "residential", name: "вул. Стуса 60",            lat: 51.2189, lng: 24.7376, dLat: 0.0010, dLng: 0.0018 },
-    { id: 36, zone: "residential", name: "вул. Миколайчука 33",      lat: 51.2209, lng: 24.7298, dLat: 0.0010, dLng: 0.0018 },
-    { id: 37, zone: "residential", name: "вул. Миколайчука 75",      lat: 51.2220, lng: 24.7352, dLat: 0.0010, dLng: 0.0018 },
-    { id: 38, zone: "residential", name: "вул. Відродження (Пн)",    lat: 51.2152, lng: 24.7235, dLat: 0.0011, dLng: 0.0019 },
-    { id: 39, zone: "residential", name: "вул. Відродження (Пд)",    lat: 51.2122, lng: 24.7275, dLat: 0.0011, dLng: 0.0019 },
-    { id: 40, zone: "residential", name: "вул. Тараса Боровця",      lat: 51.2140, lng: 24.7185, dLat: 0.0011, dLng: 0.0019 },
-    { id: 41, zone: "residential", name: "вул. Грушевського 45",     lat: 51.2072, lng: 24.7175, dLat: 0.0011, dLng: 0.0019 },
-    { id: 42, zone: "residential", name: "вул. Олени Пчілки",        lat: 51.2095, lng: 24.6995, dLat: 0.0011, dLng: 0.0019 },
-    { id: 43, zone: "residential", name: "вул. Міцкевича",           lat: 51.2182, lng: 24.7008, dLat: 0.0010, dLng: 0.0018 },
-    { id: 44, zone: "residential", name: "вул. Модеста Левицького",  lat: 51.2228, lng: 24.6995, dLat: 0.0011, dLng: 0.0019 },
-    { id: 45, zone: "residential", name: "вул. Брестська (Житлова)", lat: 51.2252, lng: 24.6968, dLat: 0.0011, dLng: 0.0019 },
-    { id: 46, zone: "residential", name: "вул. Ярослава Мудрого",    lat: 51.2130, lng: 24.6880, dLat: 0.0011, dLng: 0.0019 },
-    { id: 47, zone: "residential", name: "Друге Ковельське (Пн)",    lat: 51.2285, lng: 24.7215, dLat: 0.0012, dLng: 0.0021 }
-];
-
 function isAdminUser() {
     return currentUser && currentUser.toLowerCase() === "admin";
 }
@@ -729,11 +349,6 @@ function getOwnedPlotData(plotId) {
     const d = sharedPlots ? sharedPlots[plotId] : null;
     if (!d || !d.owner || String(d.owner).trim() === "" || d.wiped) return null;
     return d;
-}
-
-function formatPlotCoords(plot) {
-    if (!plot) return "—";
-    return `${plot.lat.toFixed(4)}°N, ${plot.lng.toFixed(4)}°E`;
 }
 
 function getZoneTaxRates(zone) {
@@ -764,19 +379,6 @@ function getExistingEmploymentForOwner(targetUser, ownerUser = currentUser) {
         }
     }
     return null;
-}
-
-function getWorkerZoneSkillBonusPct(completedList, plotZone) {
-    if (!Array.isArray(completedList) || !completedList.length) return 0;
-    let totalPct = 0;
-    completedList.forEach(cid => {
-        const c = COURSES.find(x => x.id === cid);
-        if (!c) return;
-        if (c.category === plotZone) {
-            totalPct += (Number(c.zoneBoost) || 0);
-        }
-    });
-    return totalPct;
 }
 
 function calcOrderFinancials(plotZone, buildingDef, workerCourses = [], workerWage = 15, hasPreboughtStock = false) {
@@ -840,82 +442,6 @@ function renderCourseChipsHtml(completedList, targetZone = null) {
         }
         return `<span class="course-chip ${cls}">🎓 ${escapeHtml(c.name)}${bonusLabel}</span>`;
     }).join(" ");
-}
-
-function geoDistMeters(lat1, lng1, lat2, lng2) {
-    const dLat = (lat2 - lat1) * 111320;
-    const dLng = (lng2 - lng1) * 111320 * Math.cos(lat1 * Math.PI / 180);
-    return Math.sqrt(dLat * dLat + dLng * dLng);
-}
-
-function getBuildingProximityBonus(plot) {
-    let bonus = 0;
-    MAP_BUILDINGS.forEach(b => {
-        if (b.secretZoom) return;
-        const d = geoDistMeters(plot.lat, plot.lng, b.lat, b.lng);
-        if (d < 450) bonus += 35;
-        else if (d < 850) bonus += 15;
-        else if (d < 1300) bonus += 5;
-    });
-    return bonus;
-}
-
-function getDensityBonus(plot) {
-    let count = 0;
-    MAP_PLOTS_BASE.forEach(other => {
-        if (other.id === plot.id) return;
-        if (geoDistMeters(plot.lat, plot.lng, other.lat, other.lng) < 550) count++;
-    });
-    return Math.min(30, count * 4);
-}
-
-function getPlotNeighbors(plotId) {
-    const a = MAP_PLOTS_BASE.find(p => p.id === plotId);
-    if (!a) return [];
-    return MAP_PLOTS_BASE.filter(b => b.id !== plotId && geoDistMeters(a.lat, a.lng, b.lat, b.lng) < 550).map(b => b.id);
-}
-
-function countOwnedNeighbors(plotId, owners) {
-    return getPlotNeighbors(plotId).filter(id => owners && owners[id] && owners[id].owner && !owners[id].wiped).length;
-}
-
-function calcPlotPrice(plot, owners) {
-    const zInfo = ZONE_INFO[plot.zone] || ZONE_INFO.residential;
-    const proximity = getBuildingProximityBonus(plot);
-    const density = getDensityBonus(plot);
-    const neighbors = countOwnedNeighbors(plot.id, owners);
-    const neighborBonus = neighbors * 10;
-    const totalMultiplier = 1 + (proximity + density + neighborBonus) / 100;
-    return Math.floor(zInfo.basePrice * totalMultiplier);
-}
-
-const LEGACY_IND_BUILDINGS = {
-    logistics: { id: "logistics", indBranch: "light", targetZone: "commercial",  name: "Пекарський і Харчовий комбінат", icon: "🥖", cost: 580000,  income: 7800,  defaultWage: 195, clickProfit: 380, indType: "🟦 Легка пром (для Комерції)", productOutput: "🥐 Випічка, напівфабрикати й продукти" },
-    factory:   { id: "factory",   indBranch: "light", targetZone: "commercial",  name: "Швейна та Меблева фабрика",      icon: "🧵", cost: 1350000, income: 19500, defaultWage: 390, clickProfit: 760, indType: "🟦 Легка пром (для Комерції)", productOutput: "👕 Одяг, текстиль і товари" },
-    ind_plant: { id: "ind_plant", indBranch: "both",  targetZone: "all",         name: "Промкомбінат «КовельПромМаш»",   icon: "🏭", cost: 2900000, income: 44000, defaultWage: 800, clickProfit: 1550, indType: "Універсальний комбінат", productOutput: "📦 Матеріали та товари" }
-};
-
-function getBuildingTierIndex(zone, buildingId) {
-    if (zone === "industrial") {
-        if (buildingId === "auto_weld" || buildingId === "light_bakery") return 0;
-        if (buildingId === "heavy_concrete" || buildingId === "light_textile" || buildingId === "logistics") return 1;
-        if (buildingId === "heavy_plant" || buildingId === "light_pack" || buildingId === "factory") return 2;
-        if (buildingId === "ind_plant") return 3;
-        return 0;
-    }
-    const zInfo = ZONE_INFO[zone];
-    if (!zInfo || !buildingId) return 0;
-    return Math.max(0, zInfo.buildings.findIndex(b => b.id === buildingId));
-}
-
-function getBuildingDef(zone, buildingId) {
-    if (!buildingId) return null;
-    const zInfo = ZONE_INFO[zone];
-    if (!zInfo) return null;
-    const found = zInfo.buildings.find(b => b.id === buildingId);
-    if (found) return found;
-    if (zone === "industrial" && LEGACY_IND_BUILDINGS[buildingId]) return LEGACY_IND_BUILDINGS[buildingId];
-    return null;
 }
 
 function getPlotPassiveBonusPct(plot, ownedData) {
@@ -998,17 +524,6 @@ function getTotalOwnerTreasury() {
     return sum;
 }
 
-const firebaseConfig = {
-    apiKey: "AIzaSyDGltUohufVAc-FMIbO1sIvpd6xWSiaKdU",
-    authDomain: "uniquestone.firebaseapp.com",
-    databaseURL: "https://uniquestone-default-rtdb.europe-west1.firebasedatabase.app",
-    projectId: "uniquestone",
-    storageBucket: "uniquestone.firebasestorage.app",
-    messagingSenderId: "114557024409",
-    appId: "1:114557024409:web:23f1e0ad213e9cf7d2e008",
-    measurementId: "G-TZ6SZXTJTF"
-};
-
 const app = initializeApp(firebaseConfig);
 const db = getDatabase(app);
 
@@ -1018,6 +533,7 @@ let activeBankTab = "deposit";
 let activeWorkSubtab = "shift";
 let activeBizCompartment = {};
 let selectedBizPlotId = null;
+let bizGrowthExpanded = {};
 let selectedLiveShiftPlotId = null;
 let activeCourseCategory = "it";
 let activeMailSubtab = "inbox";
@@ -1111,37 +627,11 @@ window.toggleSound = function () {
 };
 
 function $(id) { return document.getElementById(id); }
-function formatNumber(n) {
-    const sign = n < 0 ? "-" : "";
-    const abs = Math.abs(n);
-    if (abs >= 1e9) return sign + (abs / 1e9).toFixed(2) + "B";
-    if (abs >= 1e6) return sign + (abs / 1e6).toFixed(2) + "M";
-    if (abs >= 1e3) return sign + (abs / 1e3).toFixed(1) + "K";
-    return sign + Math.floor(abs).toString();
-}
-function formatNumberFull(n) {
-    const sign = n < 0 ? "-" : "";
-    return sign + Math.floor(Math.abs(n)).toLocaleString("uk-UA");
-}
-function formatTimeAgo(ts) {
-    if (!ts) return "—";
-    const d = Date.now() - ts;
-    if (d < 60000) return "щойно";
-    if (d < 3600000) return Math.floor(d / 60000) + " хв тому";
-    if (d < 86400000) return Math.floor(d / 3600000) + " год тому";
-    return Math.floor(d / 86400000) + " дн тому";
-}
-function formatDuration(ms) {
-    if (ms <= 0) return "0:00:00";
-    const s = Math.floor(ms / 1000), h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
-    return h + ":" + String(m).padStart(2, "0") + ":" + String(sec).padStart(2, "0");
-}
 async function sha256(text) {
     const buf = new TextEncoder().encode(text);
     const hash = await crypto.subtle.digest("SHA-256", buf);
     return Array.from(new Uint8Array(hash)).map(b => b.toString(16).padStart(2, "0")).join("");
 }
-function escapeHtml(s) { return String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
 
 function getMissingPreviousItCourse(courseId, completedList = gameState.completedCourses) {
     const itList = COURSES.filter(x => x.category === "it");
@@ -3455,7 +2945,6 @@ window.hireStateBotWorker = async function (plotId, botId) {
     }
 };
 
-const MAX_BOT_OFFLINE_MS = 24 * 60 * 60 * 1000; // До 24 годин офлайн-роботи бота ЦЗ
 let botTickInFlight = false;
 let lastBotCheckAt = 0;
 
@@ -4588,6 +4077,11 @@ window.previewMapOwnerWageMargin = function () {
     }
 };
 
+window.toggleBizGrowthPanel = function (plotId) {
+    bizGrowthExpanded[plotId] = !bizGrowthExpanded[plotId];
+    renderOwnerBusinessesHub();
+};
+
 function renderOwnerBusinessesHub() {
     const masterEl = $("owner-master-summary");
     const hubEl = $("owner-businesses-hub");
@@ -4618,7 +4112,6 @@ function renderOwnerBusinessesHub() {
         if (!myOwnedPlots.length) {
             masterEl.innerHTML = "";
         } else {
-            const netSign = portfolio.netTotal >= 0 ? `+${formatNumberFull(portfolio.netTotal)} 💰/год (у плюсі)` : `${formatNumberFull(portfolio.netTotal)} 💰/год (у мінусі через податки!)`;
             masterEl.innerHTML = `
                 <div class="cashbox-master-banner">
                     <div class="cashbox-master-left">
@@ -4642,12 +4135,11 @@ function renderOwnerBusinessesHub() {
         return;
     }
 
-    // Якщо обрана ділянка більше не належить гравцю — повертаємось до списку
     if (selectedBizPlotId !== null && !myOwnedPlots.some(x => x.plot.id === selectedBizPlotId)) {
         selectedBizPlotId = null;
     }
 
-    // Якщо в гравця лише 1 бізнес — одразу відкриваємо його; якщо 2+ і жоден не обрано — показуємо чистий список для вибору!
+    // Якщо 2+ бізнеси і жоден не обраний — показуємо чистий вибір бізнесу
     if (myOwnedPlots.length > 1 && selectedBizPlotId === null) {
         const tilesHtml = myOwnedPlots.map(({ plot, owned, bld, wCount }) => {
             const zInfo = ZONE_INFO[plot.zone] || ZONE_INFO.residential;
@@ -4698,426 +4190,55 @@ function renderOwnerBusinessesHub() {
     const activeEntry = selectedBizPlotId !== null
         ? myOwnedPlots.find(x => x.plot.id === selectedBizPlotId)
         : myOwnedPlots[0];
-    const plotsToRender = activeEntry ? [activeEntry] : [myOwnedPlots[0]];
+    const entry = activeEntry || myOwnedPlots[0];
 
     const navBarHtml = myOwnedPlots.length > 1 ? `
         <div class="mybiz-nav-bar">
             <button class="btn default" onclick="selectMyBusiness(null)" style="min-height:26px;min-width:auto;padding:2px 9px;font-size:11px;font-weight:bold">⬅ Усі мої бізнеси (${myOwnedPlots.length})</button>
             <div class="mybiz-quick-pills">
                 ${myOwnedPlots.map(({ plot, bld }) => `
-                    <button class="mybiz-qpill${plot.id === plotsToRender[0].plot.id ? " active" : ""}" onclick="selectMyBusiness(${plot.id})">${bld ? bld.icon : "⚠️"} ${escapeHtml(plot.name)}</button>
+                    <button class="mybiz-qpill${plot.id === entry.plot.id ? " active" : ""}" onclick="selectMyBusiness(${plot.id})">${bld ? bld.icon : "⚠️"} ${escapeHtml(plot.name)}</button>
                 `).join("")}
             </div>
         </div>
     ` : "";
 
-    hubEl.innerHTML = navBarHtml + plotsToRender.map(({ plot, owned, bld }) => {
-      try {
+    let cardHtml = "";
+    try {
+        const { plot, owned, bld, wCount } = entry;
         const calc = calcPlotHourlyTaxAndNet(plot, owned);
-        const zInfo = ZONE_INFO[plot.zone] || ZONE_INFO.residential;
+        const sup = bld ? getPlotSupplyState(plot, owned) : null;
+        const cs = bld ? getPlotClientsState(plot, owned) : null;
+        const baseWage = bld ? (Number(owned.wage) > 0 ? Number(owned.wage) : bld.defaultWage) : 0;
+        const fin = bld ? calcOrderFinancials(plot.zone, bld, [], baseWage, sup && sup.stock > 0) : null;
+        const suppliers = (bld && plot.zone !== "industrial") ? getAvailableIndustrialSuppliers(plot.zone) : [];
+        const subscribers = (bld && plot.zone === "industrial") ? getAutoSupplySubscribersForFactory(plot.id) : [];
+        const campaigns = bld ? getPlotAdCampaigns(plot, owned) : [];
+        const workersRosterHtml = bld ? buildWorkersRosterHtml(plot.id, owned, bld, "hub") : "";
 
-        if (!bld) {
-            return `
-                <div class="group-box" data-label="⚠️ Незабудована земля: ${escapeHtml(plot.name)} (${escapeHtml(zInfo.shortName)})" style="margin-top:8px;background:#fff0f0">
-                    <div style="font-size:12px;color:#800000;line-height:1.45">
-                        <b>На цій ділянці ще немає будівлі!</b> Порожня земля приносить <b>0 💰 доходу</b>, але обкладається <b>податком на землю (${calc.landTaxPct}%/год = -${formatNumberFull(calc.landTax)} 💰 щогодини)</b>.<br>
-                        Збудуйте тут підприємство на мапі або продайте ділянку місту, щоб не йти в мінус!
-                    </div>
-                    <div class="btn-row" style="margin-top:6px;justify-content:flex-start">
-                        <button class="btn default" onclick="focusPlotFromMail(${plot.id})" style="min-height:30px;padding:4px 10px;font-size:11px">🏗️ Перейти на мапу і забудувати</button>
-                        <button class="btn danger" onclick="sellPlotToCity(${plot.id})" style="min-height:30px;padding:4px 10px;font-size:11px">🏷️ Продати землю місту (повернути 75%)</button>
-                    </div>
-                </div>
-            `;
-        }
+        cardHtml = renderSimpleBusinessCard({
+            plot,
+            owned,
+            bld,
+            calc,
+            sup,
+            cs,
+            fin,
+            wCount,
+            suppliers,
+            subscribers,
+            campaigns,
+            workersRosterHtml,
+            growthExpanded: Boolean(bizGrowthExpanded[plot.id])
+        });
+    } catch (cardErr) {
+        console.error("renderSimpleBusinessCard error:", cardErr);
+        cardHtml = `<div class="owner-biz-card" style="padding:12px;color:#900000">⚠️ Помилка відображення підприємства #${entry.plot.id + 1}: ${escapeHtml(cardErr.message)}</div>`;
+    }
 
-        const baseWage = Number(owned.wage) > 0 ? Number(owned.wage) : bld.defaultWage;
-        const treasury = Math.max(0, Number(owned.treasury) || 0);
-        const sup = getPlotSupplyState(plot, owned);
-        const cs = getPlotClientsState(plot, owned);
-        const fin = calcOrderFinancials(plot.zone, bld, [], baseWage, sup.stock > 0);
-        const isOrderProfitable = fin.ownerNetMargin >= 0;
-        const upgs = owned.upgrades || {};
-        const ownedUpgCount = BUSINESS_UPGRADES.filter(u => upgs[u.id]).length;
-        const wCount = owned.workers ? Object.keys(owned.workers).length : 0;
-        const curComp = activeBizCompartment[plot.id] || "overview";
-
-        let compartmentHtml = "";
-
-        if (curComp === "overview") {
-            compartmentHtml = `
-                <div class="receipt-breakdown" style="margin-bottom:2px">
-                    <div class="receipt-breakdown-title">🧾 Куди йдуть гроші з 1 замовлення (при базовій ЗП ${baseWage} 💰):</div>
-                    <div class="receipt-pills-row">
-                        <span class="receipt-pill">${plot.zone === "industrial" ? `🏭 Партія (2 од.): <b>+${fin.grossCheck} 💰</b>` : `🛒 Чек клієнта: <b>+${fin.grossCheck} 💰</b>`}</span>
-                        <span>➔</span>
-                        <span class="receipt-pill supply">${fin.supplyCost > 0 ? `📦 Автозакупівля: <b>-${fin.supplyCost} 💰</b>` : `📦 Зі складу: <b>0 💰</b>`}</span>
-                        <span>➔</span>
-                        <span class="receipt-pill tax">🏛️ Податок (${fin.turnoverTaxPct}%): <b>-${fin.taxAmount} 💰</b></span>
-                        <span>➔</span>
-                        <span class="receipt-pill wage">👷 ЗП робітнику: <b>-${fin.wage} 💰</b></span>
-                        <span>=</span>
-                        <span class="receipt-pill ${isOrderProfitable ? "net-pos" : "net-neg"}">
-                            📈 Вам у Касу: ${isOrderProfitable ? "+" + fin.ownerNetMargin + " 💰" : fin.ownerNetMargin + " 💰 (ЗБИТОК)"}
-                        </span>
-                    </div>
-                </div>
-
-                <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
-                    <div class="bank-input-wrap" style="flex:1;min-width:260px">
-                        <span style="font-size:11px;font-weight:bold">👷 ЗП за замовлення:</span>
-                        <input type="number" class="input-field" id="hub_basewage_${plot.id}" value="${baseWage}" min="5" max="50000" oninput="previewHubBaseWageMargin(${plot.id})" style="max-width:80px;padding:3px 6px;font-size:12px">
-                        <button class="btn default" onclick="savePlotWage(${plot.id}, 'hub_basewage_${plot.id}', false)" style="min-height:28px;min-width:auto;padding:3px 8px;font-size:11px">💾 Новим</button>
-                        <button class="btn" onclick="savePlotWage(${plot.id}, 'hub_basewage_${plot.id}', true)" style="min-height:28px;min-width:auto;padding:3px 8px;font-size:11px">👥 Всім (${wCount})</button>
-                    </div>
-                    <div class="bank-input-wrap">
-                        <input type="number" class="input-field" id="hub_fund_${plot.id}" placeholder="Сума в касу..." min="10" style="max-width:105px;padding:3px 6px;font-size:11px">
-                        <button class="btn" onclick="fundPlotTreasury(${plot.id}, 'hub_fund_${plot.id}')" style="min-height:28px;min-width:auto;padding:3px 8px;font-size:11px">➕ Поповнити касу</button>
-                    </div>
-                </div>
-                <div id="hub_wage_hint_${plot.id}" style="font-size:11px;color:#004000"></div>
-            `;
-        } else if (curComp === "workers") {
-            const botsUsed = countPlotBots(owned);
-            const minBotWage = getBotMinWage(bld);
-            const botCardsHtml = botsUsed < MAX_BOT_QUOTA_PER_PLOT
-                ? STATE_BOT_CANDIDATES.map(b => `
-                    <div class="b2b-factory-row">
-                        <div>
-                            <div style="font-weight:bold;color:#4b0082">🤖 ${escapeHtml(b.name)} — ${escapeHtml(b.title)}</div>
-                            <div style="color:#444;font-size:10px">${escapeHtml(b.desc)}</div>
-                        </div>
-                        <button class="btn default" onclick="hireStateBotWorker(${plot.id}, '${b.id}')" style="min-height:26px;min-width:auto;padding:3px 9px;font-size:11px">
-                            🏛️ Найняти по квоті (ЗП ≥ ${minBotWage} 💰)
-                        </button>
-                    </div>
-                `).join("")
-                : `<div style="color:#006400;font-weight:bold">✓ Державна квота на це підприємство використана (${botsUsed}/${MAX_BOT_QUOTA_PER_PLOT} бот). Для більшого доходу запрошуйте живих гравців!</div>`;
-
-            compartmentHtml = `
-                <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px">
-                    <span style="font-size:12px;font-weight:bold;color:#000080">👷 Штат працівників (основне джерело доходу!):</span>
-                    <button class="btn success" onclick="openJobInviteMail(${plot.id})" style="min-height:26px;min-width:auto;padding:2px 9px;font-size:11px">📍 Запросити гравця за координатами</button>
-                </div>
-                <div class="workers-roster" style="max-height:none">
-                    ${buildWorkersRosterHtml(plot.id, owned, bld, "hub")}
-                </div>
-                <div class="state-exchange-box">
-                    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px">
-                        <b style="color:#4b0082;font-size:12px">🏛️ Державна біржа праці (Квота ЦЗ Ковеля: ${botsUsed}/${MAX_BOT_QUOTA_PER_PLOT})</b>
-                        <span style="font-size:10px;color:#555">Мін. ставка: <b>${minBotWage} 💰</b> • Швидкість: <b>1 замовл. / 75с</b></span>
-                    </div>
-                    <div style="color:#333">
-                        Якщо вільних гравців немає, можете взяти працівника-бота по державній квоті. <b>Але бот працює в 6 разів повільніше, не має курсів, а його ЗП не можна опустити нижче ${minBotWage} 💰</b> — живий гравець завжди вигідніший!
-                    </div>
-                    ${botCardsHtml}
-                </div>
-            `;
-        } else if (curComp === "supply") {
-            const pct = Math.min(100, Math.round((sup.stock / Math.max(1, sup.maxStock)) * 100));
-            if (plot.zone === "industrial") {
-                const finPct = Math.min(100, Math.round((sup.finishedStock / Math.max(1, sup.maxFinishedStock)) * 100));
-                const subs = getAutoSupplySubscribersForFactory(plot.id);
-                const subsRows = subs.length
-                    ? subs.map(s => `
-                        <div class="b2b-contract-row">
-                            <div><b>${s.bld ? s.bld.icon + " " + escapeHtml(s.bld.name) : escapeHtml(s.plot.name)}</b> — ${escapeHtml(s.plot.name)} (${escapeHtml(s.owned.owner)})</div>
-                            <div style="font-family:'Courier New',monospace"><b>${s.sup.autoRestockMode === "bulk25" ? "Авто +25" : "Авто"}</b> • Склад: ${s.sup.stock}/${s.sup.maxStock}</div>
-                        </div>
-                    `).join("")
-                    : `<div class="muted">Поки жоден бізнес не прив'язався на автозакупівлю.</div>`;
-
-                compartmentHtml = `
-                    <!-- КРОК 1: ПРОДАЖ ГОТОВОЇ ПРОДУКЦІЇ (ЗВІДКИ ЙДУТЬ ГРОШІ В КАСУ ЗАВОДУ) -->
-                    <div class="simple-step-box" style="background:#f2fbf2;border-color:#1e8449">
-                        <div class="simple-step-title" style="color:#0b5e28">
-                            <span>1️⃣ Готова продукція на продаж: ${sup.finishedStock} / ${sup.maxFinishedStock} од.</span>
-                            <button class="btn" onclick="toggleFactoryAutoSell(${plot.id})" style="min-height:24px;min-width:auto;padding:2px 8px;font-size:11px">
-                                ${sup.autoSellForWage ? "🤖 Автопродаж на ЗП: УВІМК." : "⏸️ Автопродаж на ЗП: ВИМК."}
-                            </button>
-                        </div>
-                        <div style="color:#333">
-                            Гроші в Касу заводу приходять від продажу цієї продукції: <b>покупцям інших зон</b> або <b>на Держзамовлення (${sup.govUnitPrice} 💰/од.)</b>.
-                        </div>
-                        <div class="supply-bar-wrap" style="height:14px"><div class="output-bar-fill" style="width:${finPct}%"></div></div>
-                        <button class="btn success" ${sup.finishedStock <= 0 ? "disabled" : ""} onclick="sellFinishedGoodsToState(${plot.id})" style="width:100%;min-height:30px;font-size:12px;font-weight:bold">
-                            💰 Продати все (${sup.finishedStock} од.) на Держзамовлення ➔ +${formatNumberFull(sup.govTotalValue)} 💰 у Касу
-                        </button>
-                        <div style="border-top:1px dashed #808080;padding-top:5px;margin-top:2px">
-                            <div style="font-weight:bold;color:#0b5e28;margin-bottom:3px">🤝 Хто поставив ваш завод на автозакупівлю (${subs.length}):</div>
-                            ${subsRows}
-                        </div>
-                    </div>
-
-                    <!-- КРОК 2: ЗАКУПІВЛЯ СИРОВИНИ (З ЧОГО РОБЛЯТЬ ПРОДУКЦІЮ) -->
-                    <div class="simple-step-box">
-                        <div class="simple-step-title">
-                            <span>2️⃣ Сировина для цеху: ${sup.stock} / ${sup.maxStock} од.</span>
-                            <select class="input-field" onchange="setPlotAutoRestockMode(${plot.id}, this.value)" style="max-width:205px;padding:2px 5px;font-size:11px;height:26px">
-                                <option value="bulk25"${sup.autoRestockMode === "bulk25" ? " selected" : ""}>📦 Авто-опт: +25 од. (-12%)</option>
-                                <option value="retail"${sup.autoRestockMode === "retail" ? " selected" : ""}>🔄 Авто: З коліс (роздріб)</option>
-                                <option value="off"${sup.autoRestockMode === "off" ? " selected" : ""}>⏸️ Автозакупівля: ВИМК.</option>
-                            </select>
-                        </div>
-                        <div class="supply-bar-wrap" style="height:14px"><div class="supply-bar-fill" style="width:${pct}%"></div></div>
-                        <div style="display:flex;gap:6px;flex-wrap:wrap">
-                            <button class="btn default" ${sup.bulk25Units <= 0 ? "disabled" : ""} onclick="buyPlotSupplies(${plot.id}, 'bulk25')" style="flex:1;min-height:28px;font-size:11px">
-                                🔩 Купити +${sup.bulk25Units} од. (-12%: ${formatNumberFull(sup.bulk25Cost)} 💰)
-                            </button>
-                            <button class="btn success" ${sup.fullUnits <= 0 ? "disabled" : ""} onclick="buyPlotSupplies(${plot.id}, 'full')" style="flex:1;min-height:28px;font-size:11px">
-                                🚂 Повний склад +${sup.fullUnits} од. (-20%: ${formatNumberFull(sup.fullCost)} 💰)
-                            </button>
-                        </div>
-                    </div>
-                `;
-            } else {
-                const suppliers = getAvailableIndustrialSuppliers(plot.zone);
-                const selectedSupObj = sup.autoSupplierPlotId !== null ? suppliers.find(s => s.plot.id === sup.autoSupplierPlotId) : null;
-
-                const supplierOptions = [
-                    `<option value="city"${sup.autoSupplierPlotId === null ? " selected" : ""}>🏛️ Міський опт (резерв, -12% / -20%)</option>`,
-                    ...suppliers.map(s => `<option value="${s.plot.id}"${sup.autoSupplierPlotId === s.plot.id ? " selected" : ""}>🏭 ${escapeHtml(s.plot.name)} (${escapeHtml(s.owned.owner)}) — -28% • є ${s.finishedStock} од.</option>`)
-                ].join("");
-
-                let buyButtonsHtml = "";
-                if (selectedSupObj) {
-                    const avail = selectedSupObj.finishedStock;
-                    const b25 = Math.min(sup.bulk25Units, avail);
-                    const bFull = Math.min(sup.fullUnits, avail);
-                    buyButtonsHtml = `
-                        <div style="display:flex;gap:6px;flex-wrap:wrap">
-                            <button class="btn default" ${(avail <= 0 || sup.bulk25Units <= 0) ? "disabled" : ""} onclick="buySuppliesFromFactory(${plot.id}, ${selectedSupObj.plot.id}, 'bulk25')" style="flex:1;min-height:28px;font-size:11px">
-                                🤝 Купити у заводу +${b25} од. (-28%: ${b25 > 0 ? formatNumberFull(b25 * sup.b2bUnitCost) : 0} 💰)
-                            </button>
-                            <button class="btn success" ${(avail <= 0 || sup.fullUnits <= 0) ? "disabled" : ""} onclick="buySuppliesFromFactory(${plot.id}, ${selectedSupObj.plot.id}, 'full')" style="flex:1;min-height:28px;font-size:11px">
-                                🚚 Макс. +${bFull} од. (${bFull > 0 ? formatNumberFull(bFull * sup.b2bUnitCost) : 0} 💰)
-                            </button>
-                        </div>
-                        ${avail <= 0 ? `<div style="color:#900000;font-size:11px">⚠️ На обраному заводі зараз 0 од. Можете докупити з резерву міста: <button class="btn" onclick="buyPlotSupplies(${plot.id}, 'bulk25')" style="min-height:22px;padding:1px 6px;font-size:10px">🏛️ +${sup.bulk25Units} од. (${formatNumberFull(sup.bulk25Cost)} 💰)</button></div>` : ""}
-                    `;
-                } else {
-                    buyButtonsHtml = `
-                        <div style="display:flex;gap:6px;flex-wrap:wrap">
-                            <button class="btn default" ${sup.bulk25Units <= 0 ? "disabled" : ""} onclick="buyPlotSupplies(${plot.id}, 'bulk25')" style="flex:1;min-height:28px;font-size:11px">
-                                📦 Міський опт +${sup.bulk25Units} од. (-12%: ${formatNumberFull(sup.bulk25Cost)} 💰)
-                            </button>
-                            <button class="btn success" ${sup.fullUnits <= 0 ? "disabled" : ""} onclick="buyPlotSupplies(${plot.id}, 'full')" style="flex:1;min-height:28px;font-size:11px">
-                                🚚 Повний склад +${sup.fullUnits} од. (-20%: ${formatNumberFull(sup.fullCost)} 💰)
-                            </button>
-                        </div>
-                    `;
-                }
-
-                compartmentHtml = `
-                    <!-- КРОК 1: ЗАПАС І ПОСТАЧАЛЬНИК -->
-                    <div class="simple-step-box">
-                        <div class="simple-step-title">
-                            <span>1️⃣ Ваш склад: ${sup.stock} / ${sup.maxStock} од.</span>
-                            <span style="font-size:10px;color:#006400">Зі складу: 0 💰 з чека</span>
-                        </div>
-                        <div class="supply-bar-wrap" style="height:14px"><div class="supply-bar-fill" style="width:${pct}%"></div></div>
-                        <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:2px">
-                            <div>
-                                <div style="font-weight:bold;margin-bottom:2px">📌 Звідки закуповувати:</div>
-                                <select class="input-field" onchange="setPlotAutoSupplier(${plot.id}, this.value)" style="width:100%;padding:3px 5px;font-size:11px;height:28px">
-                                    ${supplierOptions}
-                                </select>
-                            </div>
-                            <div>
-                                <div style="font-weight:bold;margin-bottom:2px">🔄 Як працює автозакупівля:</div>
-                                <select class="input-field" onchange="setPlotAutoRestockMode(${plot.id}, this.value)" style="width:100%;padding:3px 5px;font-size:11px;height:28px">
-                                    <option value="bulk25"${sup.autoRestockMode === "bulk25" ? " selected" : ""}>📦 Авто-опт (+25 од. з Каси)</option>
-                                    <option value="retail"${sup.autoRestockMode === "retail" ? " selected" : ""}>🔄 З коліс (по 1 од. з чека)</option>
-                                    <option value="off"${sup.autoRestockMode === "off" ? " selected" : ""}>⏸️ Вимкнено (лише вручну)</option>
-                                </select>
-                            </div>
-                        </div>
-                    </div>
-
-                    <!-- КРОК 2: КУПИТИ ЗАРАЗ -->
-                    <div class="simple-step-box" style="background:#f4f9ff;border-color:#2980ff">
-                        <div class="simple-step-title">
-                            <span>2️⃣ Поповнити склад зараз (оплата з Каси, решта з Гаманця):</span>
-                        </div>
-                        ${buyButtonsHtml}
-                    </div>
-                `;
-            }
-        } else if (curComp === "upgrades") {
-            const upgCardsHtml = BUSINESS_UPGRADES.map(u => {
-                const isOwned = Boolean(upgs[u.id]);
-                return `
-                    <div class="feature-item-card${isOwned ? " owned" : ""}">
-                        <div>
-                            <div class="feature-card-head">
-                                <span>${u.name}</span>
-                                <span class="feature-card-Effect">${u.badge}</span>
-                            </div>
-                            <div class="feature-card-desc" style="margin-top:4px">${escapeHtml(u.desc)}</div>
-                        </div>
-                        <div style="margin-top:4px">
-                            ${isOwned
-                                ? `<div style="color:#006400;font-weight:bold;font-size:11px">✓ Встановлено назавжди</div>`
-                                : `<button class="btn default" onclick="buyPlotUpgrade(${plot.id}, '${u.id}')" style="width:100%;min-height:28px;padding:4px 8px;font-size:11px">Встановити (${formatNumberFull(u.cost)} 💰)</button>`
-                            }
-                        </div>
-                    </div>
-                `;
-            }).join("");
-
-            compartmentHtml = `
-                <div style="font-size:11px;color:#333">
-                    <b>Постійні покращення інфраструктури</b> назавжди збільшують максимальну місткість черги та щогодинний притік клієнтів на підприємство:
-                </div>
-                <div class="upgrade-ad-cards-grid">${upgCardsHtml}</div>
-            `;
-        } else if (curComp === "ads") {
-            const campaigns = getPlotAdCampaigns(plot, owned);
-            const adCardsHtml = campaigns.map(a => {
-                const isThisAdActive = cs.adActive && owned.adName === a.name;
-                return `
-                    <div class="feature-item-card${isThisAdActive ? " active-ad" : ""}">
-                        <div>
-                            <div class="feature-card-head">
-                                <span>${a.name}</span>
-                                <span class="feature-card-Effect">${a.badge}</span>
-                            </div>
-                            <div class="feature-card-desc" style="margin-top:4px">${escapeHtml(a.desc)}</div>
-                            <div class="ad-roi-box" style="margin-top:6px">
-                                <div>👥 <b>У спільну чергу: +${a.totalExtraClients} клієнтів</b> (<b>+${a.instantClients} миттєво</b> і +${a.flowExtraClients} за ${a.hours} год)</div>
-                                <div>💰 <b>Дасть у Касу: +${formatNumberFull(a.totalGain)} 💰</b> (лише миттєві дають +${formatNumberFull(a.instantGain)} 💰!)</div>
-                                <div style="font-weight:bold;color:#006400">📈 ЧИСТИЙ ПЛЮС: +${formatNumberFull(a.netProfit)} 💰 (окупність x${a.roiMult}!)</div>
-                            </div>
-                        </div>
-                        <div style="margin-top:4px">
-                            ${isThisAdActive
-                                ? `<div style="color:#804000;font-weight:bold;font-size:11px;margin-bottom:4px">🔥 Активно зараз: ще ${formatDuration(cs.adRemainingMs)}</div>`
-                                : ""
-                            }
-                            <button class="btn ${isThisAdActive ? "" : "success"}" onclick="buyPlotAd(${plot.id}, '${a.id}')" style="width:100%;min-height:30px;padding:4px 8px;font-size:11px;font-weight:bold">
-                                📢 Запустити за ${formatNumberFull(a.cost)} 💰 (вигода +${formatNumberFull(a.netProfit)} 💰)
-                            </button>
-                        </div>
-                    </div>
-                `;
-            }).join("");
-
-            compartmentHtml = `
-                <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;font-size:11px;color:#333">
-                    <span><b>Рекламні кампанії (100% окупність!)</b> — миттєві клієнти не згорають понад ліміт черги й одразу відбивають ціну реклами:</span>
-                    ${cs.adActive ? `<span class="ad-active-pill">🔥 Активна: ${escapeHtml(cs.adName)} (+${cs.adMultPct}%, ще ${formatDuration(cs.adRemainingMs)})</span>` : ""}
-                </div>
-                <div class="upgrade-ad-cards-grid">${adCardsHtml}</div>
-            `;
-        }
-
-        const isInd = plot.zone === "industrial";
-        const qPct = Math.min(100, Math.round((cs.current / Math.max(1, cs.max)) * 100));
-        const sPct = Math.min(100, Math.round((sup.stock / Math.max(1, sup.maxStock)) * 100));
-        const overCap = cs.current > cs.max;
-        const branchBadge = bld.indBranch === "heavy"
-            ? `<span class="branch-pill heavy">🟩 Тяжка пром ➔ 🏡 Жила</span>`
-            : (bld.indBranch === "light" ? `<span class="branch-pill light">🟦 Легка пром ➔ 🏪 Комерція</span>` : `<span class="branch-pill">${escapeHtml(zInfo.shortName)}</span>`);
-
-        return `
-            <div class="biz-card-shell" id="biz_card_${plot.id}">
-                <div class="biz-card-header">
-                    <div class="biz-card-title">${bld.icon} ${escapeHtml(bld.name)} — ${escapeHtml(plot.name)} ${branchBadge}</div>
-                    <div style="display:flex;gap:5px">
-                        <button class="btn success" onclick="openJobInviteMail(${plot.id})" style="min-height:24px;min-width:auto;padding:2px 8px;font-size:11px">📍 Запросити роб.</button>
-                        <button class="btn" onclick="focusPlotFromMail(${plot.id})" style="min-height:24px;min-width:auto;padding:2px 8px;font-size:11px">🗺️ На мапі</button>
-                    </div>
-                </div>
-
-                ${(() => {
-                    if (wCount === 0) {
-                        return `<div class="biz-status-banner warn"><span>🟡 <b>Немає працівників!</b> Без людей або бота бізнес не заробляє.</span><button class="btn default" onclick="switchBizCompartment(${plot.id}, 'workers')" style="min-height:24px;padding:2px 8px;font-size:11px">👷 Найняти працівника / бота</button></div>`;
-                    }
-                    if (sup.stock <= 0 && !sup.autoRestock) {
-                        return `<div class="biz-status-banner err"><span>🔴 <b>Склад порожній (0 од.), а автозакупівля вимкнена!</b> Робота стоїть.</span><button class="btn default" onclick="switchBizCompartment(${plot.id}, 'supply')" style="min-height:24px;padding:2px 8px;font-size:11px">📦 Поповнити склад</button></div>`;
-                    }
-                    if (isInd && !sup.autoSellForWage && treasury < baseWage) {
-                        return `<div class="biz-status-banner err"><span>🔴 <b>У Касі заводу не вистачає на ЗП (${treasury}/${baseWage} 💰)!</b> Продайте готову продукцію або поповніть Касу.</span><button class="btn success" onclick="sellFinishedGoodsToState(${plot.id})" ${sup.finishedStock <= 0 ? "disabled" : ""} style="min-height:24px;padding:2px 8px;font-size:11px">💰 Продати товар (+${formatNumberFull(sup.govTotalValue)} 💰)</button></div>`;
-                    }
-                    if (isInd) {
-                        return `<div class="biz-status-banner ok"><span>🟢 <b>Завод працює:</b> Сировина ➔ 2–4 од. товару ➔ Продаж у Касу ${sup.autoSellForWage ? "(автопродаж на ЗП увімкнено)" : ""}</span></div>`;
-                    }
-                    return `<div class="biz-status-banner ok"><span>🟢 <b>Бізнес працює:</b> Клієнт платить чек ➔ Податок і ЗП ➔ Чистий плюс у Касу!</span></div>`;
-                })()}
-
-                <!-- Інтуїтивний дашборд із 3 карток: Каса, Спільна черга та Склад -->
-                <div class="biz-visual-dash">
-                    <!-- 1. Каса -->
-                    <div class="biz-dash-widget cash-widget">
-                        <div class="dash-w-top">
-                            <span class="dash-w-label">🏦 Каса підприємства</span>
-                            <span style="font-size:10px;color:#800000">Земля: -${calc.landTax}/год</span>
-                        </div>
-                        <div class="dash-w-big" style="color:#006400">💰 ${formatNumberFull(treasury)}</div>
-                        <div class="dash-w-sub">
-                            <span>Маржа: <b style="color:${isOrderProfitable ? "#006400" : "#900000"}">${isOrderProfitable ? "+" : ""}${fin.ownerNetMargin} 💰/зам.</b></span>
-                            <button class="btn success" onclick="withdrawPlotTreasury(${plot.id}, null, true)" ${treasury <= 0 ? "disabled" : ""} style="min-height:24px;min-width:auto;padding:2px 8px;font-size:11px;font-weight:bold">
-                                📥 Забрати
-                            </button>
-                        </div>
-                    </div>
-
-                    <!-- 2. Спільна черга на всіх робітників -->
-                    <div class="biz-dash-widget queue-widget" onclick="switchBizCompartment(${plot.id}, 'ads')" style="cursor:pointer" title="Натисніть, щоб відкрити Рекламу й збільшити спільну чергу">
-                        <div class="dash-w-top">
-                            <span class="dash-w-label">👥 Спільна черга (на ${wCount} роб.)</span>
-                            <span style="font-size:10px;color:#003366;font-weight:bold">+${cs.perWave}/2хв (${cs.perHour}/год)</span>
-                        </div>
-                        <div class="dash-w-big">${cs.current} / ${cs.max} <span style="font-size:11px;font-weight:normal">${isInd ? "циклів" : "клієнтів"}</span></div>
-                        <div class="shared-pool-bar-wrap" style="height:10px">
-                            <div class="shared-pool-bar-fill${overCap ? " overcap" : ""}" style="width:${qPct}%"></div>
-                        </div>
-                        <div class="dash-w-sub">
-                            <span>${wCount > 0 ? `👷 ~<b>${cs.clientsPerWorkerPerHour}/год</b> на 1 роб.` : `⚠️ <b>0 роб.</b> у штаті`}</span>
-                            <span>${cs.current >= cs.max ? (overCap ? "🔥 Реклама+" : "✓ Повна") : `🌊 +${cs.perWave} за <span class="js-wave-sec">${cs.nextClientSec}с</span>`}</span>
-                        </div>
-                    </div>
-
-                    <!-- 3. Склад сировини / продукції -->
-                    <div class="biz-dash-widget stock-widget" onclick="switchBizCompartment(${plot.id}, 'supply')" style="cursor:pointer" title="Натисніть, щоб відкрити Склад і закупівлю">
-                        <div class="dash-w-top">
-                            <span class="dash-w-label">${isInd ? "🔩 Сировина і 📦 Збут" : "📦 Склад товару"}</span>
-                            <span style="font-size:10px;color:${sup.stock > 0 ? "#006400" : "#900000"};font-weight:bold">${sup.stock > 0 ? "✓ Є запас" : "⚠️ Автозакуп."}</span>
-                        </div>
-                        <div class="dash-w-big" style="color:#7a3d00">${sup.stock}/${sup.maxStock} <span style="font-size:11px;font-weight:normal">${isInd ? `сир. (📦 ${sup.finishedStock} гот.)` : "од."}</span></div>
-                        <div class="supply-bar-wrap" style="height:10px">
-                            <div class="supply-bar-fill" style="width:${sPct}%"></div>
-                        </div>
-                        <div class="dash-w-sub">
-                            <span>${isInd ? `Вихід: <b>2–4 од./цикл</b>` : `Зі складу: <b>0 💰 з чека</b>`}</span>
-                            <span style="color:#000080;text-decoration:underline">Поповнити ➔</span>
-                        </div>
-                    </div>
-                </div>
-
-                <!-- Внутрішні вкладки-відсіки бізнесу -->
-                <div class="biz-section-tabs">
-                    <button class="biz-sec-btn${curComp === "overview" ? " active" : ""}" onclick="switchBizCompartment(${plot.id}, 'overview')">💰 Каса і Розрахунки</button>
-                    <button class="biz-sec-btn${curComp === "workers" ? " active" : ""}" onclick="switchBizCompartment(${plot.id}, 'workers')">👷 Робітники (${wCount})</button>
-                    <button class="biz-sec-btn${curComp === "supply" ? " active" : ""}" onclick="switchBizCompartment(${plot.id}, 'supply')">📦 Склад (${sup.stock}/${sup.maxStock})</button>
-                    <button class="biz-sec-btn${curComp === "upgrades" ? " active" : ""}" onclick="switchBizCompartment(${plot.id}, 'upgrades')">🏗️ Покращення (${ownedUpgCount}/4)</button>
-                    <button class="biz-sec-btn${curComp === "ads" ? " active" : ""}" onclick="switchBizCompartment(${plot.id}, 'ads')">📢 Реклама ${cs.adActive ? "🔥" : ""}</button>
-                </div>
-
-                <!-- Вміст обраного відсіку -->
-                <div class="biz-compartment">
-                    ${compartmentHtml}
-                </div>
-            </div>
-        `;
-      } catch (cardErr) {
-        console.error("Card render error for plot", plot?.id, cardErr);
-        return `<div class="group-box" data-label="⚠️ Помилка картки #${(plot?.id ?? 0) + 1}" style="background:#fff0f0;color:#800000;font-size:11px">Не вдалося відобразити ділянку ${escapeHtml(plot?.name || "")}: ${escapeHtml(cardErr?.message || cardErr)}</div>`;
-      }
-    }).join("");
+    hubEl.innerHTML = navBarHtml + cardHtml;
 }
 
-// ===== ВКЛАДКА «🏛️ ПОЛІТИКА»: ВИБОРИ МЕРА, МІСЬКА КАЗНА, ПОДАТКИ, ІМПІЧМЕНТ І ПЕРЕЗОНУВАННЯ (v7.0.0) =====
 window.switchPoliticsSubtab = function (sub) {
     activePoliticsSubtab = sub;
     ["gov", "elections", "mayor", "ledger"].forEach(k => {
@@ -6599,7 +5720,7 @@ function showMapInfo(plotId) {
                                 💰 Забрати (+${formatNumberFull(treasury)})
                             </button>
                             <button class="btn default" onclick="openBusinessInHub(${plotId}, 'overview')" style="min-height:30px;padding:4px 10px;font-size:11px;font-weight:bold">
-                                🏦 Відкрити кабінет (Склад / Реклама)
+                                🏦 Керувати бізнесом ➔
                             </button>
                         </div>
                     ` : ""}
@@ -6646,12 +5767,7 @@ function showMapInfo(plotId) {
         }
 
         const ownerCtrl = $("info-owner-Controls");
-        if (owned.owner === currentUser) {
-            ownerCtrl.style.display = "flex";
-            const wageInp = $("owner-wage-input");
-            if (wageInp && document.activeElement !== wageInp) wageInp.value = wage;
-            previewMapOwnerWageMargin();
-        } else {
+        if (ownerCtrl) {
             ownerCtrl.style.display = "none";
         }
     } else {
@@ -6930,13 +6046,6 @@ window.buyDobreItem = async function (itemId) {
 };
 
 // ===== БОГДАН ПОЛІЩУК: ГЛОБАЛЬНИЙ ЦИКЛ 24/24 ДЛЯ ВСІХ ГРАВЦІВ (ПЕРШІ 2 ПРОМ. КУРСИ -10%) =====
-function getBohdanGlobalSchedule() {
-    const pos = ((Date.now() - BOHDAN_CYCLE_EPOCH) % BOHDAN_CYCLE_MS + BOHDAN_CYCLE_MS) % BOHDAN_CYCLE_MS;
-    const isWorking = pos < BOHDAN_ACTIVE_MS;
-    const remainingMs = isWorking ? (BOHDAN_ACTIVE_MS - pos) : (BOHDAN_CYCLE_MS - pos);
-    return { isWorking, remainingMs };
-}
-
 function renderBohdanWeldingSchool() {
     const box = $("bohdan-welding-box");
     if (!box) return;
