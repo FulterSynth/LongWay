@@ -3,8 +3,8 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, maximum-scale=1.0, user-scalable=no">
-<meta name="version" content="5.4.1">
-<title>Win98 Work — Ковель Економіка SE v5.4.1</title>
+<meta name="version" content="6.0.0">
+<title>Win98 Work — Ковель Економіка SE v6.0.0</title>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.min.css">
 <link rel="stylesheet" href="style.css">
 <script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.min.js"></script>
@@ -38,7 +38,7 @@
     </div>
     <div class="status-bar">
         <div class="panel" id="auth-status">Система Windows 98 Second Edition готова</div>
-        <div class="panel small">v5.4.1 SE</div>
+        <div class="panel small">v6.0.0 SE</div>
     </div>
 </div>
 
@@ -171,35 +171,47 @@
             </div>
         </div>
 
-        <!-- ПОЛІТИКА ТА ПОДАТКИ МІСТА КОВЕЛЬ -->
+        <!-- ПОЛІТИКА, ВИБОРИ МЕРА ТА МІСЬКА КАЗНА М. КОВЕЛЬ (v6.0.0) -->
         <div class="page" id="page-politics">
-            <div class="mail-banner" style="background:linear-gradient(90deg,#003366 0%,#0b5e28 100%)">
+            <div class="mail-banner" style="background:linear-gradient(90deg,#000080 0%,#0b5e28 100%)">
                 <div>
-                    <div class="sub-title" style="color:#ffffff;margin:0">🏛️ Міська рада Ковеля — Податкова політика та Земля</div>
-                    <div style="font-size:11px;color:#e0f2fe">Оподаткування земельних ділянок та бізнесу в Житловій, Комерційній і Промисловій зонах</div>
+                    <div class="sub-title" style="color:#ffffff;margin:0">🏛️ Міська рада Ковеля — Вибори Мера, Казна та Податки</div>
+                    <div style="font-size:11px;color:#e0f2fe" id="politics-header-sub">Усі податки йдуть у Міську Казну та на забезпечення міста</div>
                 </div>
-                <button class="btn" onclick="openMyBizCashboxQuick()" style="min-height:28px;min-width:auto;padding:3px 9px;font-size:11px;font-weight:bold">🏦 Відкрити мою Касу</button>
+                <button class="btn" onclick="openMyBizCashboxQuick()" style="min-height:28px;min-width:auto;padding:3px 9px;font-size:11px;font-weight:bold">🏦 Моя Каса</button>
             </div>
 
-            <div class="group-box" data-label="📜 Діючі податкові ставки по зонах м. Ковель">
-                <div class="muted" style="margin-bottom:6px">
-                    <b>Як працюють податки (жодних грошей з неба!):</b><br>
-                    1) <b>Жодного пасивного доходу:</b> самі будівлі не генерують гроші з повітря (<b>0 💰/год</b>). Весь дохід підприємства створюють лише <b>працівники</b> або <b>державний бот за квотою</b>!<br>
-                    2) <b>Податок на землю (/год):</b> стягується щогодини за сам факт володіння ділянкою.<br>
-                    3) <b>Податок з обороту зони (%):</b> утримується з кожного виконаного замовлення перед зарахуванням маржі у вашу <b>Касу</b>.
+            <div class="work-mode-tabs" style="margin-bottom:4px">
+                <button class="work-mode-btn active" id="ptab-gov" onclick="switchPoliticsSubtab('gov')">🏛️ Казна і Податки</button>
+                <button class="work-mode-btn" id="ptab-elections" onclick="switchPoliticsSubtab('elections')">🗳️ Вибори Мера</button>
+                <button class="work-mode-btn" id="ptab-mayor" onclick="switchPoliticsSubtab('mayor')" style="display:none">👑 Кабінет Мера</button>
+                <button class="work-mode-btn" id="ptab-ledger" onclick="switchPoliticsSubtab('ledger')">📊 Мої податки</button>
+            </div>
+
+            <!-- Під-вкладка 1: Міська Казна, статус Мера, Забезпечення міста, Податки та Звіт минулої каденції -->
+            <div id="pol-sub-gov" style="display:flex;flex-direction:column;gap:8px;flex:1;overflow-y:auto">
+                <div id="politics-gov-summary"></div>
+                <div class="group-box" data-label="📜 Діючі податкові ставки по зонах м. Ковель">
+                    <div class="politics-grid" id="politics-zones-grid"></div>
                 </div>
-                <div class="politics-grid" id="politics-zones-grid"></div>
+                <div id="politics-last-report-box"></div>
             </div>
 
-            <!-- Панель зміни податків для мера / admin -->
-            <div class="group-box" id="politics-admin-box" data-label="⚖️ Кабінет Мера (admin): Зміна ставок податків у місті" style="display:none;">
-                <div class="muted" style="margin-bottom:6px">Як адміністратор (мер Ковеля), ви можете змінювати податок з обороту та земельний податок для кожної зони в реальному часі:</div>
-                <div id="politics-admin-controls"></div>
+            <!-- Під-вкладка 2: Вибори Мера (балотування від 25 000 💰, 1 голос за цикл, 24 год) -->
+            <div id="pol-sub-elections" style="display:none;flex-direction:column;gap:8px;flex:1;overflow-y:auto">
+                <div id="politics-elections-body"></div>
             </div>
 
-            <!-- Персональна податкова відомість гравця по його землі та бізнесах -->
-            <div class="group-box" data-label="📊 Ваш особистий податковий баланс та рентабельність ділянок">
-                <div id="politics-player-ledger"></div>
+            <!-- Під-вкладка 3: Кабінет Мера (податки 5-25% / 0.2-1.5%, ЗП мера, крадіжка з казни, перезонування) -->
+            <div id="pol-sub-mayor" style="display:none;flex-direction:column;gap:8px;flex:1;overflow-y:auto">
+                <div id="politics-mayor-cabinet"></div>
+            </div>
+
+            <!-- Під-вкладка 4: Персональна податкова відомість гравця -->
+            <div id="pol-sub-ledger" style="display:none;flex-direction:column;gap:8px;flex:1;overflow-y:auto">
+                <div class="group-box" data-label="📊 Ваш особистий податковий баланс по ділянках">
+                    <div id="politics-player-ledger"></div>
+                </div>
             </div>
         </div>
 
@@ -493,6 +505,7 @@
                 <div class="map-info-actions" id="info-buy-wrap">
                     <button class="btn default" id="info-buy-btn" onclick="buySelectedPlot()">Купити</button>
                 </div>
+                <div id="info-mayor-rezone-wrap" style="display:none;margin-top:6px"></div>
 
                 <div class="build-section" id="info-workers-section" style="display:none;">
                     <div id="info-cashbox-banner"></div>
