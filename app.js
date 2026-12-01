@@ -1,8 +1,8 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js";
 import { getDatabase, ref, set, get, child, update, onValue, runTransaction, push } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-database.js";
-import { MiniGameManager, sfx } from "./minigames.js";
+import { MiniGameManager, sfx } from "./minigames.js?v=6.0.2";
 
-const APP_VERSION = "6.0.0";
+const APP_VERSION = "6.0.2";
 const SAVE_INTERVAL_MS = 5000;
 const HEARTBEAT_MS = 30000;
 const ONLINE_THRESHOLD_MS = 5 * 60 * 1000;
@@ -118,7 +118,7 @@ function getSupplyMaxCapacity(zone, buildingId) {
 function getFinishedGoodsMaxCapacity(buildingId) {
     const zInfo = ZONE_INFO.industrial;
     if (!zInfo || !buildingId) return 120;
-    const idx = getBuildingTierIndex(zone, buildingId);
+    const idx = getBuildingTierIndex("industrial", buildingId);
     const caps = [120, 220, 360, 600];
     return caps[Math.max(0, idx)] || 120;
 }
@@ -395,7 +395,7 @@ const DEFAULT_CITY_TAX_POLICY = {
     updatedBy: "Міська рада Ковеля"
 };
 
-// ===== СИСТЕМА МІСЬКОЇ РАДИ, ВИБОРІВ МЕРА ТА МІСЬКОЇ КАЗНИ (v6.0.0) =====
+// ===== СИСТЕМА МІСЬКОЇ РАДИ, ВИБОРІВ МЕРА ТА МІСЬКОЇ КАЗНИ (v6.0.2) =====
 const ELECTION_DURATION_MS = 24 * 60 * 60 * 1000;      // 24 години на подачу заявок і голосування
 const MAYOR_TERM_MS = 14 * 24 * 60 * 60 * 1000;        // 14 днів (2 тижні) каденція мера
 const MAYOR_MIN_CAPITAL = 25000;                       // Мінімальний капітал (гаманець + депозит) для балотування
@@ -4397,6 +4397,7 @@ function renderOwnerBusinessesHub() {
     }
 
     hubEl.innerHTML = myOwnedPlots.map(({ plot, owned, bld }) => {
+      try {
         const calc = calcPlotHourlyTaxAndNet(plot, owned);
         const zInfo = ZONE_INFO[plot.zone] || ZONE_INFO.residential;
 
@@ -4758,10 +4759,14 @@ function renderOwnerBusinessesHub() {
                 </div>
             </div>
         `;
+      } catch (cardErr) {
+        console.error("Card render error for plot", plot?.id, cardErr);
+        return `<div class="group-box" data-label="⚠️ Помилка картки #${(plot?.id ?? 0) + 1}" style="background:#fff0f0;color:#800000;font-size:11px">Не вдалося відобразити ділянку ${escapeHtml(plot?.name || "")}: ${escapeHtml(cardErr?.message || cardErr)}</div>`;
+      }
     }).join("");
 }
 
-// ===== ВКЛАДКА «🏛️ ПОЛІТИКА»: ВИБОРИ МЕРА, МІСЬКА КАЗНА, ПОДАТКИ, ІМПІЧМЕНТ І ПЕРЕЗОНУВАННЯ (v6.0.0) =====
+// ===== ВКЛАДКА «🏛️ ПОЛІТИКА»: ВИБОРИ МЕРА, МІСЬКА КАЗНА, ПОДАТКИ, ІМПІЧМЕНТ І ПЕРЕЗОНУВАННЯ (v6.0.2) =====
 window.switchPoliticsSubtab = function (sub) {
     activePoliticsSubtab = sub;
     ["gov", "elections", "mayor", "ledger"].forEach(k => {
