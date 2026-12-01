@@ -4019,12 +4019,7 @@ body {
     margin: 3px 2px;
 }
 @media (max-width: 680px) {
-    .os-window-shell {
-        top: 66px;
-        left: 4px;
-        right: 4px;
-        bottom: 38px;
-    }
+
     .os-desktop-icons {
         grid-template-columns: repeat(auto-fill, minmax(78px, 1fr));
         gap: 10px 6px;
@@ -4059,11 +4054,17 @@ body {
     container-type: inline-size;
 }
 .os-window-shell.maximized {
-    top: 38px !important;
-    left: 4px !important;
-    width: calc(100vw - 8px) !important;
-    height: calc(100dvh - 78px) !important;
-    resize: none;
+    top: 0 !important;
+    left: 0 !important;
+    right: 0 !important;
+    bottom: 0 !important;
+    width: 100vw !important;
+    height: 100dvh !important;
+    max-width: 100vw !important;
+    max-height: 100dvh !important;
+    z-index: 60 !important;
+    border-width: 1px !important;
+    box-shadow: none !important;
 }
 .os-drag-handle {
     cursor: move;
@@ -4147,19 +4148,7 @@ body {
     margin-top: 8px;
     justify-content: flex-end;
 }
-@media (max-width: 680px) {
-    .os-desktop-icons {
-        flex-direction: row !important;
-        max-height: none;
-    }
-    .os-window-shell {
-        top: 64px !important;
-        left: 4px !important;
-        width: calc(100vw - 8px) !important;
-        height: calc(100dvh - 104px) !important;
-        resize: none;
-    }
-}
+
 
 /* ===== v9.2.0 Resize Grip + FL Studio Channel Rack & Piano Roll ===== */
 .os-resize-grip {
@@ -4264,3 +4253,143 @@ body {
 }
 .daw-pr-cell.beat { background: #303842; }
 .daw-pr-cell.now { box-shadow: inset 0 0 0 2px #ffeb3b; }
+
+/* ===== v9.3.0 Mobile-First Win98 OS + True Fullscreen + Auto-Adaptive Container Queries ===== */
+.os-window-shell {
+    container-name: os-win;
+    container-type: inline-size;
+    min-width: 260px;
+    min-height: 220px;
+    max-width: 100vw;
+    max-height: 100dvh;
+    box-sizing: border-box;
+}
+.os-window-shell .tab-content {
+    flex: 1;
+    overflow-y: auto;
+    overflow-x: hidden;
+    min-height: 0;
+    -webkit-overflow-scrolling: touch;
+}
+.os-window-shell .page.active {
+    min-height: 100%;
+    box-sizing: border-box;
+}
+.os-drag-handle {
+    cursor: move;
+    user-select: none;
+    -webkit-user-select: none;
+    touch-action: none;
+    min-height: 30px;
+}
+.os-resize-grip {
+    width: 30px;
+    height: 26px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: nwse-resize;
+    user-select: none;
+    -webkit-user-select: none;
+    touch-action: none;
+    color: #222;
+    font-size: 15px;
+    flex-shrink: 0;
+    background: #d4d0c8;
+    border-left: 1px solid #808080;
+}
+.os-resize-grip:active, .os-resize-grip:hover {
+    color: #000080;
+    background: #e8e8e8;
+}
+
+/* Авто-адаптація контенту всередині вікна під будь-який його поточний розмір! */
+@container os-win (max-width: 560px) {
+    .simple-biz-grid,
+    .pc-shop-grid,
+    .upgrade-ad-cards-grid,
+    .mybiz-selector-grid {
+        grid-template-columns: 1fr !important;
+    }
+    .employer-bar,
+    .biz-card-header,
+    .cashbox-master-banner {
+        flex-direction: column !important;
+        align-items: stretch !important;
+        gap: 6px !important;
+    }
+    .daw-ch-badge {
+        min-width: 90px !important;
+        font-size: 10px !important;
+    }
+    .daw-piano-key {
+        width: 50px !important;
+        font-size: 9px !important;
+    }
+    .daw-cells {
+        grid-template-columns: repeat(16, minmax(18px, 1fr)) !important;
+    }
+}
+
+/* Мобільна ергономіка робочого столу, верхньої панелі та панелі завдань */
+@media (max-width: 680px) {
+    .os-top-hud {
+        padding: 4px 6px !important;
+        gap: 4px !important;
+        flex-wrap: wrap !important;
+    }
+    .os-top-hud .xp-hud-pill {
+        font-size: 11px !important;
+        padding: 2px 6px !important;
+    }
+    .os-desktop-stage {
+        padding: 10px 8px !important;
+    }
+    .os-desktop-icons {
+        display: grid !important;
+        grid-template-columns: repeat(auto-fill, minmax(74px, 1fr)) !important;
+        flex-direction: unset !important;
+        max-height: none !important;
+        gap: 10px 6px !important;
+        width: 100%;
+    }
+    .os-desktop-icons .pc-icon {
+        width: auto !important;
+        padding: 6px 2px !important;
+    }
+    .os-desktop-icons .pc-icon-glyph {
+        font-size: 28px !important;
+    }
+    .os-desktop-icons .pc-icon-label {
+        font-size: 10px !important;
+    }
+    .os-taskbar {
+        height: 40px !important;
+        padding: 2px 4px !important;
+        gap: 4px !important;
+        overflow-x: auto;
+        -webkit-overflow-scrolling: touch;
+    }
+    .os-ql-btn {
+        font-size: 16px !important;
+        padding: 4px 6px !important;
+    }
+    .pc-start-btn {
+        padding: 4px 8px !important;
+        font-size: 11px !important;
+        flex-shrink: 0;
+    }
+    .pc-task-hint {
+        display: none;
+    }
+    .os-window-shell .win-btn {
+        min-width: 28px !important;
+        min-height: 24px !important;
+        font-size: 13px !important;
+    }
+    .os-resize-grip {
+        width: 34px !important;
+        height: 28px !important;
+        font-size: 16px !important;
+    }
+}

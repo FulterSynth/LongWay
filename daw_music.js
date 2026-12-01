@@ -1,4 +1,4 @@
-// ===== DAW_MUSIC.JS — FL Studio–стиль KovelDAW 98: Інструменти, Piano Roll, Проєкти (.kdaw), Рендер .WAV (v9.2.0) =====
+// ===== DAW_MUSIC.JS — FL Studio–стиль KovelDAW 98: Інструменти, Piano Roll, Проєкти (.kdaw), Рендер .WAV (v9.3.0) =====
 
 export const DAW_STEPS = 16;
 

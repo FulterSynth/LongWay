@@ -1,6 +1,6 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js";
 import { getDatabase, ref, set, get, child, update, onValue, runTransaction, push } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-database.js";
-import { MiniGameManager, sfx } from "./minigames.js?v=9.2.0";
+import { MiniGameManager, sfx } from "./minigames.js?v=9.3.0";
 import {
     APP_VERSION, SAVE_INTERVAL_MS, HEARTBEAT_MS, ONLINE_THRESHOLD_MS, LEADERBOARD_LIMIT,
     HOUR_MS, DEPOSIT_RATE_PER_HOUR,
@@ -15,7 +15,7 @@ import {
     REZONE_PLOT_COST, IMPEACHMENT_VOTES_REQUIRED,
     COURSES, JOBS, ZONE_INFO, LEGACY_IND_BUILDINGS, DOBRE_MENU,
     KOVEL_CENTER, KOVEL_BOUNDS, MAP_BUILDINGS, MAP_PLOTS_BASE, firebaseConfig
-} from "./config.js?v=9.2.0";
+} from "./config.js?v=9.3.0";
 import {
     formatNumber, formatNumberFull, formatTimeAgo, formatDuration, escapeHtml,
     formatPlotCoords, getStageLabelsForZone, getBotMinWage, countPlotBots,
@@ -24,9 +24,9 @@ import {
     getCurrentWaveSecLeft, getWorkerZoneSkillBonusPct, geoDistMeters,
     getBuildingProximityBonus, getDensityBonus, getPlotNeighbors,
     countOwnedNeighbors, calcPlotPrice, getBohdanGlobalSchedule, createDefaultCityGov
-} from "./economy.js?v=9.2.0";
-import { renderSimpleBusinessCard } from "./business_ui.js?v=9.2.0";
-import { createComputerController } from "./computer_ui.js?v=9.2.0";
+} from "./economy.js?v=9.3.0";
+import { renderSimpleBusinessCard } from "./business_ui.js?v=9.3.0";
+import { createComputerController } from "./computer_ui.js?v=9.3.0";
 
 function getPlotSupplyState(plot, ownedData) {
     if (!plot || !ownedData || !ownedData.building) {
@@ -6581,10 +6581,62 @@ function subscribeMusicTracks() {
     });
 }
 
+function getOsSafeBounds() {
+    const hud = document.querySelector(".os-top-hud");
+    const tb = document.querySelector(".os-taskbar");
+    const topSafe = hud ? Math.max(38, Math.ceil(hud.getBoundingClientRect().height) + 4) : 44;
+    const botSafe = tb ? Math.max(36, Math.ceil(tb.getBoundingClientRect().height) + 4) : 40;
+    const vw = window.innerWidth || 390;
+    const vh = window.innerHeight || 720;
+    return { vw, vh, topSafe, botSafe };
+}
+
+function applyDefaultWindowBounds(shell, force = false) {
+    if (!shell) return;
+    if (!force && shell.dataset.positioned === "1") return;
+    const { vw, vh, topSafe, botSafe } = getOsSafeBounds();
+    const isMobile = vw <= 680;
+    const padX = isMobile ? 10 : 24;
+    const availH = Math.max(240, vh - topSafe - botSafe - (isMobile ? 12 : 16));
+    const targetW = isMobile ? Math.max(260, vw - padX * 2) : Math.min(920, vw - padX * 2);
+    const targetH = isMobile ? Math.max(240, Math.min(availH, Math.round(availH * 0.86))) : Math.min(640, availH);
+    const targetL = Math.max(4, Math.round((vw - targetW) / 2));
+    const targetT = Math.max(topSafe, Math.round(topSafe + (availH - targetH) / 2));
+
+    shell.style.left = targetL + "px";
+    shell.style.top = targetT + "px";
+    shell.style.width = targetW + "px";
+    shell.style.height = targetH + "px";
+    shell.dataset.positioned = "1";
+}
+
+function clampOsWindowToViewport() {
+    const shell = $("os-window-shell");
+    if (!shell || shell.style.display === "none" || shell.classList.contains("maximized")) return;
+    const { vw, vh, topSafe, botSafe } = getOsSafeBounds();
+    const rect = shell.getBoundingClientRect();
+    const minW = Math.min(260, vw - 12);
+    const minH = Math.min(220, vh - topSafe - botSafe - 8);
+    const maxW = Math.max(minW, vw - 8);
+    const maxH = Math.max(minH, vh - topSafe - botSafe - 4);
+    const nw = Math.max(minW, Math.min(maxW, rect.width || maxW));
+    const nh = Math.max(minH, Math.min(maxH, rect.height || maxH));
+    const nl = Math.max(2, Math.min(vw - Math.min(nw, 100), rect.left));
+    const nt = Math.max(topSafe, Math.min(vh - botSafe - 44, rect.top));
+    shell.style.width = nw + "px";
+    shell.style.height = nh + "px";
+    shell.style.left = nl + "px";
+    shell.style.top = nt + "px";
+    if (currentPage === "map" && leafletMap) leafletMap.invalidateSize();
+}
+
 window.toggleOsWindowMax = function () {
     const shell = $("os-window-shell");
+    const maxBtn = $("os-win-max-btn");
     if (!shell) return;
-    shell.classList.toggle("maximized");
+    const isMax = shell.classList.toggle("maximized");
+    if (maxBtn) maxBtn.textContent = isMax ? "❐" : "□";
+    if (!isMax) clampOsWindowToViewport();
     if (currentPage === "map" && leafletMap) {
         setTimeout(() => leafletMap.invalidateSize(), 60);
     }
@@ -6600,53 +6652,58 @@ function initOsWindowDrag() {
     let mode = null; // "drag" | "resize"
     let startX = 0, startY = 0, origLeft = 0, origTop = 0, origW = 0, origH = 0;
 
-    handle.addEventListener("pointerdown", (e) => {
+    const getPoint = (e) => {
+        if (e.touches && e.touches.length) return { x: e.touches[0].clientX, y: e.touches[0].clientY };
+        return { x: e.clientX, y: e.clientY };
+    };
+
+    const startDrag = (e) => {
         if (e.target && e.target.closest && e.target.closest("button")) return;
         if (shell.classList.contains("maximized")) return;
-        e.preventDefault();
-        mode = "drag";
+        if (e.cancelable) e.preventDefault();
+        const pt = getPoint(e);
         const rect = shell.getBoundingClientRect();
-        startX = e.clientX;
-        startY = e.clientY;
-        origLeft = rect.left;
-        origTop = rect.top;
+        mode = "drag";
+        startX = pt.x; startY = pt.y;
+        origLeft = rect.left; origTop = rect.top;
         shell.style.left = origLeft + "px";
         shell.style.top = origTop + "px";
-    });
+    };
 
-    if (grip) {
-        grip.addEventListener("pointerdown", (e) => {
-            if (shell.classList.contains("maximized")) return;
-            e.preventDefault();
-            e.stopPropagation();
-            mode = "resize";
-            const rect = shell.getBoundingClientRect();
-            startX = e.clientX;
-            startY = e.clientY;
-            origLeft = rect.left;
-            origTop = rect.top;
-            origW = rect.width;
-            origH = rect.height;
-        });
-    }
+    const startResize = (e) => {
+        if (shell.classList.contains("maximized")) return;
+        if (e.cancelable) e.preventDefault();
+        e.stopPropagation();
+        const pt = getPoint(e);
+        const rect = shell.getBoundingClientRect();
+        mode = "resize";
+        startX = pt.x; startY = pt.y;
+        origLeft = rect.left; origTop = rect.top;
+        origW = rect.width; origH = rect.height;
+    };
 
-    window.addEventListener("pointermove", (e) => {
+    const onMove = (e) => {
         if (!mode) return;
+        if (e.cancelable) e.preventDefault();
+        const pt = getPoint(e);
+        const { vw, vh, topSafe, botSafe } = getOsSafeBounds();
         if (mode === "drag") {
-            const nx = Math.max(0, Math.min(window.innerWidth - 140, origLeft + (e.clientX - startX)));
-            const ny = Math.max(36, Math.min(window.innerHeight - 76, origTop + (e.clientY - startY)));
+            const nx = Math.max(-Math.round((shell.offsetWidth || 300) * 0.4), Math.min(vw - 90, origLeft + (pt.x - startX)));
+            const ny = Math.max(topSafe - 4, Math.min(vh - botSafe - 40, origTop + (pt.y - startY)));
             shell.style.left = nx + "px";
             shell.style.top = ny + "px";
         } else if (mode === "resize") {
-            const maxW = Math.max(340, window.innerWidth - origLeft - 6);
-            const maxH = Math.max(280, window.innerHeight - origTop - 42);
-            const nw = Math.max(340, Math.min(maxW, origW + (e.clientX - startX)));
-            const nh = Math.max(280, Math.min(maxH, origH + (e.clientY - startY)));
+            const minW = Math.min(260, vw - 12);
+            const minH = Math.min(220, vh - topSafe - botSafe - 8);
+            const maxW = Math.max(minW, vw - origLeft - 4);
+            const maxH = Math.max(minH, vh - origTop - botSafe - 2);
+            const nw = Math.max(minW, Math.min(maxW, origW + (pt.x - startX)));
+            const nh = Math.max(minH, Math.min(maxH, origH + (pt.y - startY)));
             shell.style.width = nw + "px";
             shell.style.height = nh + "px";
             if (currentPage === "map" && leafletMap) leafletMap.invalidateSize();
         }
-    });
+    };
 
     const endAction = () => {
         if (mode === "resize" && currentPage === "map" && leafletMap) {
@@ -6654,8 +6711,19 @@ function initOsWindowDrag() {
         }
         mode = null;
     };
+
+    handle.addEventListener("pointerdown", startDrag);
+    handle.addEventListener("touchstart", startDrag, { passive: false });
+    if (grip) {
+        grip.addEventListener("pointerdown", startResize);
+        grip.addEventListener("touchstart", startResize, { passive: false });
+    }
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("touchmove", onMove, { passive: false });
     window.addEventListener("pointerup", endAction);
     window.addEventListener("pointercancel", endAction);
+    window.addEventListener("touchend", endAction);
+    window.addEventListener("resize", clampOsWindowToViewport);
 }
 
 const computerUI = createComputerController({
@@ -6698,7 +6766,11 @@ window.switchPage = function (page) {
         updateWorkButtonState();
     }
     const shell = $("os-window-shell");
-    if (shell) shell.style.display = "flex";
+    if (shell) {
+        shell.style.display = "flex";
+        applyDefaultWindowBounds(shell);
+        clampOsWindowToViewport();
+    }
     initOsWindowDrag();
     const meta = OS_PAGE_META[page] || { icon: "🖥️", title: "Win98 Work" };
     setOsWindowHeader(meta.icon, meta.title);

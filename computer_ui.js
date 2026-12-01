@@ -1,5 +1,5 @@
-// ===== COMPUTER_UI.JS — Робочий стіл Win98 OS: Теми, Файли (.txt/.png/.wav/.kdaw), Корзина, AppShop, FL-Style KovelDAW 98, SoundKovel (v9.2.0) =====
-import { escapeHtml } from "./economy.js?v=9.2.0";
+// ===== COMPUTER_UI.JS — Робочий стіл Win98 OS: Теми, Файли (.txt/.png/.wav/.kdaw), Корзина, AppShop, FL-Style KovelDAW 98, SoundKovel (v9.3.0) =====
+import { escapeHtml } from "./economy.js?v=9.3.0";
 import {
     DAW_STEPS,
     DAW_INSTRUMENTS,
@@ -15,7 +15,7 @@ import {
     getActivePlayStep,
     renderPatternToWavBytes,
     downloadBlobFile
-} from "./daw_music.js?v=9.2.0";
+} from "./daw_music.js?v=9.3.0";
 
 export const PC_WALLPAPERS = [
     { id: "teal98",   name: "Класика Win98 Teal", css: "radial-gradient(circle at 18% 18%, #009292 0%, #008080 65%, #006666 100%)" },
