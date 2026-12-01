@@ -2,7 +2,7 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/10.8.0/firebas
 import { getDatabase, ref, set, get, child, update, onValue, runTransaction, push } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-database.js";
 import { MiniGameManager, sfx } from "./minigames.js";
 
-const APP_VERSION = "5.4.1";
+const APP_VERSION = "6.0.0";
 const SAVE_INTERVAL_MS = 5000;
 const HEARTBEAT_MS = 30000;
 const ONLINE_THRESHOLD_MS = 5 * 60 * 1000;
@@ -273,7 +273,8 @@ function getPlotClientsState(plot, ownedData) {
     const adActive = adUntil > now;
     const adMultPct = adActive ? (Number(ownedData.adMultPct) || 0) : 0;
     const rawCap = basePerHour + upgradeBonus + comStaffFlowBonus;
-    const maxClients = Math.round(rawCap * (1 + adMultPct / 100)); // Місткість черги (залу)
+    const deficitMult = (cityGov && cityGov.inDeficit) ? 0.75 : 1.0; // Якщо міська казна порожня — місто занепадає (-25% потік клієнтів!)
+    const maxClients = Math.max(4, Math.round(rawCap * (1 + adMultPct / 100) * deficitMult)); // Місткість черги (залу)
     const perWave = Math.max(2, Math.round(maxClients / 8)); // Скільки заходить за одну 2-хвилинну хвилю
     const wavesPerHour = Math.round(HOUR_MS / WAVE_INTERVAL_MS); // 30 хвиль на годину (по 120с)
     const perHour = perWave * wavesPerHour; // Чесний реальний потік за годину = perWave × 30
@@ -394,8 +395,82 @@ const DEFAULT_CITY_TAX_POLICY = {
     updatedBy: "Міська рада Ковеля"
 };
 
+// ===== СИСТЕМА МІСЬКОЇ РАДИ, ВИБОРІВ МЕРА ТА МІСЬКОЇ КАЗНИ (v6.0.0) =====
+const ELECTION_DURATION_MS = 24 * 60 * 60 * 1000;      // 24 години на подачу заявок і голосування
+const MAYOR_TERM_MS = 14 * 24 * 60 * 60 * 1000;        // 14 днів (2 тижні) каденція мера
+const MAYOR_MIN_CAPITAL = 25000;                       // Мінімальний капітал (гаманець + депозит) для балотування
+const MAYOR_MAX_CONSECUTIVE_TERMS = 2;                 // Максимум 2 терміни поспіль
+const CITY_UPKEEP_PER_HOUR = 450;                      // Щогодинне забезпечення міста (дороги, освітлення, двірники)
+const MAYOR_SALARY_PER_HOUR = 250;                     // Офіційна зарплата мера з міської казни
+const REZONE_PLOT_COST = 10000;                        // Вартість перезонування 1 вільної ділянки з міської казни
+const IMPEACHMENT_VOTES_REQUIRED = 3;                  // Голосів гравців для імпічменту мера
+
+function createDefaultCityGov() {
+    return {
+        phase: "none", // "none" | "election" | "active"
+        treasury: 20000,
+        inDeficit: false,
+        lastUpkeepAt: Date.now(),
+        mayor: null,
+        termStartAt: 0,
+        termEndAt: 0,
+        lastSalaryClaimAt: 0,
+        lastMayor: null,
+        consecutiveTerms: 0,
+        termStats: {
+            taxCollected: 0,
+            upkeepSpent: 0,
+            salaryPaid: 0,
+            stolenTotal: 0,
+            rezonedCount: 0,
+            deficitHours: 0
+        },
+        impeachVotes: {},
+        election: null,
+        lastTermReport: null,
+        zoneOverrides: {}
+    };
+}
+
 let cityTaxPolicy = JSON.parse(JSON.stringify(DEFAULT_CITY_TAX_POLICY));
+let cityGov = createDefaultCityGov();
 let policyListener = null;
+let govListener = null;
+let activePoliticsSubtab = "gov";
+
+function isCurrentMayor() {
+    return Boolean(currentUser && cityGov && cityGov.phase === "active" && cityGov.mayor === currentUser);
+}
+
+function canManageCity() {
+    return isCurrentMayor() || isAdminUser();
+}
+
+function applyZoneOverridesToMapPlots() {
+    const overrides = (cityGov && cityGov.zoneOverrides) ? cityGov.zoneOverrides : {};
+    MAP_PLOTS_BASE.forEach(p => {
+        if (!p.baseZone) p.baseZone = p.zone;
+        const ov = overrides[String(p.id)];
+        if (ov === "residential" || ov === "commercial" || ov === "industrial") {
+            p.zone = ov;
+        } else {
+            p.zone = p.baseZone;
+        }
+    });
+}
+
+function depositToCityTreasury(taxAmount) {
+    const amt = Math.max(0, Math.floor(Number(taxAmount) || 0));
+    if (amt <= 0) return;
+    runTransaction(ref(db, "users/admin/clicker/cityGov"), (cur) => {
+        const g = cur ? { ...createDefaultCityGov(), ...cur } : createDefaultCityGov();
+        g.treasury = Math.max(0, Number(g.treasury) || 0) + amt;
+        if (!g.termStats) g.termStats = { taxCollected: 0, upkeepSpent: 0, salaryPaid: 0, stolenTotal: 0, rezonedCount: 0, deficitHours: 0 };
+        g.termStats.taxCollected = (Number(g.termStats.taxCollected) || 0) + amt;
+        if (g.treasury >= CITY_UPKEEP_PER_HOUR) g.inDeficit = false;
+        return g;
+    }).catch(() => {});
+}
 
 // ВИМОГА 1: ІТ-курси повернуто точно як було раніше (800, 3500, 9000, 22000, 45000, 90000),
 // а курси Житлової, Комерційної та Промислової зон розділені й усі дешевші за ІТ (< 800 💰)!
@@ -1228,6 +1303,9 @@ async function startGame() {
 
 function startPolicySync() {
     if (policyListener) { policyListener(); policyListener = null; }
+    if (govListener) { govListener(); govListener = null; }
+    if (govListener) { govListener(); govListener = null; }
+
     policyListener = onValue(ref(db, "users/admin/clicker/cityPolicy"), snap => {
         if (snap.exists() && snap.val()) {
             const v = snap.val();
@@ -1247,6 +1325,135 @@ function startPolicySync() {
         if (currentPage === "politics") renderPoliticsPage();
         if (selectedPlotId !== null) showMapInfo(selectedPlotId);
     });
+
+    govListener = onValue(ref(db, "users/admin/clicker/cityGov"), snap => {
+        if (snap.exists() && snap.val()) {
+            const v = snap.val();
+            cityGov = {
+                ...createDefaultCityGov(),
+                ...v,
+                termStats: { ...createDefaultCityGov().termStats, ...(v.termStats || {}) },
+                impeachVotes: v.impeachVotes || {},
+                zoneOverrides: v.zoneOverrides || {}
+            };
+        } else {
+            cityGov = createDefaultCityGov();
+        }
+        applyZoneOverridesToMapPlots();
+        checkCityGovLifecycleAndUpkeep();
+        renderStats();
+        renderOwnerBusinessesHub();
+        renderMap();
+        if (currentPage === "politics") renderPoliticsPage();
+        if (selectedPlotId !== null) showMapInfo(selectedPlotId);
+    });
+}
+
+let govLifecycleInFlight = false;
+async function checkCityGovLifecycleAndUpkeep() {
+    if (!currentUser || govLifecycleInFlight) return;
+    const now = Date.now();
+    const needsUpkeep = cityGov.lastUpkeepAt && (now - Number(cityGov.lastUpkeepAt) >= HOUR_MS);
+    const electionEnded = cityGov.phase === "election" && cityGov.election && now >= Number(cityGov.election.endsAt || 0);
+    const termEnded = cityGov.phase === "active" && now >= Number(cityGov.termEndAt || 0);
+    if (!needsUpkeep && !electionEnded && !termEnded) return;
+
+    govLifecycleInFlight = true;
+    try {
+        let resetTaxesToDefault = false;
+        await runTransaction(ref(db, "users/admin/clicker/cityGov"), (cur) => {
+            const g = cur ? { ...createDefaultCityGov(), ...cur } : createDefaultCityGov();
+            if (!g.termStats) g.termStats = createDefaultCityGov().termStats;
+            const txNow = Date.now();
+
+            // 1. Погодинне списання забезпечення міста (450 💰/год)
+            if (!g.lastUpkeepAt) g.lastUpkeepAt = txNow;
+            const elapsedUpkeep = txNow - Number(g.lastUpkeepAt);
+            if (elapsedUpkeep >= HOUR_MS) {
+                const hrs = Math.min(48, Math.floor(elapsedUpkeep / HOUR_MS));
+                let curT = Math.max(0, Number(g.treasury) || 0);
+                let spent = 0;
+                let defHrs = 0;
+                for (let i = 0; i < hrs; i++) {
+                    if (curT >= CITY_UPKEEP_PER_HOUR) {
+                        curT -= CITY_UPKEEP_PER_HOUR;
+                        spent += CITY_UPKEEP_PER_HOUR;
+                        g.inDeficit = false;
+                    } else {
+                        spent += curT;
+                        curT = 0;
+                        g.inDeficit = true;
+                        defHrs++;
+                    }
+                }
+                g.treasury = curT;
+                g.termStats.upkeepSpent = (Number(g.termStats.upkeepSpent) || 0) + spent;
+                g.termStats.deficitHours = (Number(g.termStats.deficitHours) || 0) + defHrs;
+                g.lastUpkeepAt = Number(g.lastUpkeepAt) + hrs * HOUR_MS;
+            }
+
+            // 2. Завершення 24-годинних виборів
+            if (g.phase === "election" && g.election && txNow >= Number(g.election.endsAt || 0)) {
+                const cands = g.election.candidates || {};
+                const votes = g.election.votes || {};
+                const counts = {};
+                Object.keys(cands).forEach(c => { counts[c] = 0; });
+                Object.values(votes).forEach(v => { if (counts[v] !== undefined) counts[v]++; });
+                const sorted = Object.keys(cands).sort((a, b) => {
+                    if (counts[b] !== counts[a]) return counts[b] - counts[a];
+                    return (Number(cands[a]?.registeredAt) || 0) - (Number(cands[b]?.registeredAt) || 0);
+                });
+                if (sorted.length > 0) {
+                    const winner = sorted[0];
+                    const nextConsec = (g.lastMayor === winner) ? (Number(g.consecutiveTerms) || 0) + 1 : 1;
+                    g.phase = "active";
+                    g.mayor = winner;
+                    g.lastMayor = winner;
+                    g.consecutiveTerms = nextConsec;
+                    g.termStartAt = txNow;
+                    g.termEndAt = txNow + MAYOR_TERM_MS;
+                    g.lastSalaryClaimAt = txNow;
+                    g.impeachVotes = {};
+                    g.termStats = { taxCollected: 0, upkeepSpent: 0, salaryPaid: 0, stolenTotal: 0, rezonedCount: 0, deficitHours: 0 };
+                    g.election = null;
+                } else {
+                    g.phase = "none";
+                    g.mayor = null;
+                    g.election = null;
+                }
+            }
+
+            // 3. Завершення 14-денної каденції мера -> публікація підсумкового звіту!
+            if (g.phase === "active" && txNow >= Number(g.termEndAt || 0)) {
+                g.lastTermReport = {
+                    mayor: g.mayor,
+                    startedAt: g.termStartAt,
+                    endedAt: txNow,
+                    impeached: false,
+                    treasuryEnd: Math.max(0, Number(g.treasury) || 0),
+                    ...g.termStats
+                };
+                g.phase = "none";
+                g.mayor = null;
+                g.termStartAt = 0;
+                g.termEndAt = 0;
+                g.impeachVotes = {};
+                resetTaxesToDefault = true;
+            }
+            return g;
+        });
+
+        if (resetTaxesToDefault) {
+            await set(ref(db, "users/admin/clicker/cityPolicy"), {
+                ...DEFAULT_CITY_TAX_POLICY,
+                updatedAt: Date.now(),
+                updatedBy: "Звичайні правила міста (без мера)"
+            }).catch(() => {});
+        }
+    } catch (e) {
+    } finally {
+        govLifecycleInFlight = false;
+    }
 }
 
 // ===== ГЛОБАЛЬНИЙ ВАЙП СЕРВЕРА (ТІЛЬКИ ДЛЯ ГРАВЦЯ admin) =====
@@ -1462,6 +1669,7 @@ function startMapSync() {
             }
         }
         checkPassiveRentIncome();
+        processOwnerBotWorkers(true);
         renderStats();
         renderEmployerBar();
         renderPrivateJobsBoard();
@@ -1530,7 +1738,8 @@ async function checkPassiveRentIncome() {
     saveGame();
 
     if (totalLandTaxDeducted > 0) {
-        setGameStatus(`🏛️ Сплачено погодинний податок на землю за ${hours} год: -${formatNumberFull(totalLandTaxDeducted)} 💰 (пасивного доходу будівель немає).`);
+        depositToCityTreasury(totalLandTaxDeducted);
+        setGameStatus(`🏛️ Сплачено погодинний податок на землю за ${hours} год: -${formatNumberFull(totalLandTaxDeducted)} 💰 (перераховано в Міську Казну).`);
     }
 }
 
@@ -2948,6 +3157,7 @@ async function doPrivateOrderStepWork(plotId) {
         return showDialog("Черга порожня", "Останнього клієнта / слот щойно забрав інший працівник! Зачекайте на наступну 2-хвилинну хвилю (120с).", "🚶");
     }
 
+    if (taxPaidThisOrder > 0) depositToCityTreasury(taxPaidThisOrder);
     sfx.good();
     gameState.coins += paidToWorker;
     markLocalCoinsChanged();
@@ -3113,15 +3323,20 @@ window.hireStateBotWorker = async function (plotId, botId) {
     }
 };
 
+const MAX_BOT_OFFLINE_MS = 24 * 60 * 60 * 1000; // До 24 годин офлайн-роботи бота ЦЗ
 let botTickInFlight = false;
 let lastBotCheckAt = 0;
 
-async function processOwnerBotWorkers() {
+async function processOwnerBotWorkers(forceImmediate = false) {
     if (!currentUser || !sharedPlots || botTickInFlight) return;
     const now = Date.now();
-    if (now - lastBotCheckAt < 5000) return;
+    if (!forceImmediate && now - lastBotCheckAt < 5000) return;
     lastBotCheckAt = now;
     botTickInFlight = true;
+
+    let offlineTotalOrders = 0;
+    let offlineTotalNet = 0;
+    let offlineTotalProduced = 0;
 
     try {
         for (const p of MAP_PLOTS_BASE) {
@@ -3137,67 +3352,137 @@ async function processOwnerBotWorkers() {
                 const lastWork = Number(botData.lastWorkAt) || Number(botData.joinedAt) || 0;
                 if (now - lastWork < BOT_ORDER_INTERVAL_MS) continue;
 
-                const cPre = getPlotClientsState(p, owned);
-                const supPre = getPlotSupplyState(p, owned);
-                if (cPre.current <= 0) continue;
-                if (supPre.stock <= 0 && !supPre.autoRestock) continue;
+                let txOrdersDone = 0;
+                let txNetSum = 0;
+                let txProdSum = 0;
+                let txTaxSum = 0;
 
                 await runTransaction(ref(db, `plots/${p.id}`), (cur) => {
                     if (!cur || !cur.workers || !cur.workers[botName]) return cur;
                     const curBot = cur.workers[botName];
                     const txNow = Date.now();
-                    if (txNow - (Number(curBot.lastWorkAt) || 0) < BOT_ORDER_INTERVAL_MS - 1000) return;
+                    const prevWorkAt = Number(curBot.lastWorkAt) || Number(curBot.joinedAt) || txNow;
+                    const elapsedMs = txNow - prevWorkAt;
+                    if (elapsedMs < BOT_ORDER_INTERVAL_MS - 1000) return;
+
+                    const cappedElapsed = Math.min(elapsedMs, MAX_BOT_OFFLINE_MS);
+                    const possibleByTime = Math.max(1, Math.floor(cappedElapsed / BOT_ORDER_INTERVAL_MS));
 
                     const cLive = getPlotClientsState(p, cur);
-                    if (cLive.current <= 0) return;
                     const supLive = getPlotSupplyState(p, cur);
-                    if (supLive.stock <= 0 && !supLive.autoRestock) return;
-
-                    const usedFromStock = supLive.stock > 0;
                     const minBotWage = getBotMinWage(bld);
                     const activeWage = Math.max(minBotWage, Number(curBot.personalWage) || minBotWage);
-                    const txFin = calcOrderFinancials(p.zone, bld, [], activeWage, usedFromStock);
-                    const treasury = Math.max(0, Number(cur.treasury) || 0);
 
-                    let orderCash = 0;
-                    if (p.zone === "industrial") {
-                        const autoSupply = usedFromStock ? 0 : txFin.unitSupplyCost;
-                        const maxFin = getFinishedGoodsMaxCapacity(owned.building);
-                        const curFin = cur.finishedStock !== undefined ? Math.max(0, Math.floor(Number(cur.finishedStock) || 0)) : 24;
-                        const prodUnits = txFin.producedWholeUnits || 2;
-                        const canStore = Math.min(Math.max(0, maxFin - curFin), prodUnits);
-                        const overflowUnits = Math.max(0, prodUnits - canStore);
-                        const overflowPayout = overflowUnits * supLive.govUnitPrice;
-                        if (treasury + overflowPayout < activeWage + autoSupply) return;
-                        cur.finishedStock = curFin + canStore;
-                        orderCash = overflowPayout - autoSupply;
-                    } else {
-                        orderCash = usedFromStock ? Math.max(1, txFin.grossCheck - txFin.taxAmount) : txFin.afterTaxRevenue;
-                        if (treasury + orderCash < activeWage) return;
+                    // Скільки клієнтів/слотів реально зайшло хвилями за час офлайну + вже було в черзі
+                    const lastWaveMin = cur.clientsWaveMin !== undefined
+                        ? Number(cur.clientsWaveMin)
+                        : Math.floor((Number(cur.clientsLastRefillAt) || Number(cur.builtAt) || prevWorkAt) / WAVE_INTERVAL_MS);
+                    const maxOfflineWaves = Math.floor(MAX_BOT_OFFLINE_MS / WAVE_INTERVAL_MS);
+                    const wavesPassed = Math.max(0, Math.min(maxOfflineWaves, cLive.currentWaveMin - lastWaveMin));
+                    const storedClients = cur.clientsRemaining !== undefined ? Math.max(0, Math.floor(Number(cur.clientsRemaining) || 0)) : cLive.max;
+                    let clientsPool = storedClients + (wavesPassed * cLive.perWave);
+
+                    if (clientsPool <= 0) return;
+                    if (supLive.stock <= 0 && !supLive.autoRestock) return;
+
+                    let stock = supLive.stock;
+                    let treasury = Math.max(0, Number(cur.treasury) || 0);
+                    let curFin = p.zone === "industrial"
+                        ? (cur.finishedStock !== undefined ? Math.max(0, Math.floor(Number(cur.finishedStock) || 0)) : 24)
+                        : 0;
+                    const maxFin = p.zone === "industrial" ? getFinishedGoodsMaxCapacity(cur.building) : 0;
+
+                    let done = 0;
+                    let totalGross = 0;
+                    let totalTax = 0;
+                    let totalWagePaid = 0;
+                    let totalNet = 0;
+                    let totalProd = 0;
+
+                    for (let i = 0; i < possibleByTime; i++) {
+                        if (clientsPool <= 0) break;
+                        if (stock <= 0 && !supLive.autoRestock) break;
+
+                        const usedFromStock = stock > 0;
+                        const txFin = calcOrderFinancials(p.zone, bld, [], activeWage, usedFromStock);
+
+                        let orderCash = 0;
+                        if (p.zone === "industrial") {
+                            const autoSupply = usedFromStock ? 0 : txFin.unitSupplyCost;
+                            const prodUnits = txFin.producedWholeUnits || 2;
+                            const canStore = Math.min(Math.max(0, maxFin - curFin), prodUnits);
+                            const overflowUnits = Math.max(0, prodUnits - canStore);
+                            const overflowPayout = overflowUnits * supLive.govUnitPrice;
+                            if (treasury + overflowPayout < activeWage + autoSupply) break;
+                            curFin += canStore;
+                            totalProd += prodUnits;
+                            orderCash = overflowPayout - autoSupply;
+                        } else {
+                            orderCash = usedFromStock ? Math.max(1, txFin.grossCheck - txFin.taxAmount) : txFin.afterTaxRevenue;
+                            if (treasury + orderCash < activeWage) break;
+                        }
+
+                        if (usedFromStock) stock -= 1;
+                        clientsPool -= 1;
+                        const netDelta = orderCash - activeWage;
+                        treasury = Math.max(0, treasury + netDelta);
+
+                        done++;
+                        totalGross += txFin.grossCheck;
+                        totalTax += txFin.taxAmount;
+                        totalWagePaid += activeWage;
+                        totalNet += netDelta;
                     }
 
-                    cur.supplyStock = usedFromStock ? supLive.stock - 1 : 0;
-                    cur.clientsRemaining = Math.max(0, cLive.current - 1);
-                    cur.clientsWaveMin = cLive.currentWaveMin;
+                    if (done <= 0) return;
 
-                    const netDelta = orderCash - activeWage;
-                    cur.treasury = Math.max(0, treasury + netDelta);
+                    cur.supplyStock = stock;
+                    cur.clientsRemaining = storedClients > cLive.max
+                        ? Math.max(0, clientsPool)
+                        : Math.min(cLive.max, Math.max(0, clientsPool));
+                    cur.clientsWaveMin = cLive.currentWaveMin;
+                    cur.treasury = treasury;
+                    if (p.zone === "industrial") {
+                        cur.finishedStock = curFin;
+                    }
+
+                    const nextLastWorkAt = (done === possibleByTime && elapsedMs < MAX_BOT_OFFLINE_MS)
+                        ? (prevWorkAt + done * BOT_ORDER_INTERVAL_MS)
+                        : txNow;
 
                     cur.workers[botName] = {
                         ...curBot,
                         personalWage: activeWage,
                         minWage: minBotWage,
-                        orders: (Number(curBot.orders) || 0) + 1,
-                        clicks: (Number(curBot.clicks) || 0) + ORDER_STEPS_REQUIRED,
-                        totalEarned: (Number(curBot.totalEarned) || 0) + activeWage,
-                        profitBrought: (Number(curBot.profitBrought) || 0) + txFin.grossCheck,
-                        netMarginBrought: (Number(curBot.netMarginBrought) || 0) + netDelta,
-                        taxPaidTotal: (Number(curBot.taxPaidTotal) || 0) + txFin.taxAmount,
-                        lastWorkAt: txNow
+                        orders: (Number(curBot.orders) || 0) + done,
+                        clicks: (Number(curBot.clicks) || 0) + (done * ORDER_STEPS_REQUIRED),
+                        totalEarned: (Number(curBot.totalEarned) || 0) + totalWagePaid,
+                        profitBrought: (Number(curBot.profitBrought) || 0) + totalGross,
+                        netMarginBrought: (Number(curBot.netMarginBrought) || 0) + totalNet,
+                        taxPaidTotal: (Number(curBot.taxPaidTotal) || 0) + totalTax,
+                        lastWorkAt: nextLastWorkAt
                     };
+
+                    txOrdersDone = done;
+                    txNetSum = totalNet;
+                    txProdSum = totalProd;
+                    txTaxSum = totalTax;
                     return cur;
                 });
+
+                if (txOrdersDone > 0 && txTaxSum > 0) depositToCityTreasury(txTaxSum);
+                if (txOrdersDone > 1) {
+                    offlineTotalOrders += txOrdersDone;
+                    offlineTotalNet += txNetSum;
+                    offlineTotalProduced += txProdSum;
+                }
             }
+        }
+
+        if (offlineTotalOrders > 1) {
+            const netStr = offlineTotalNet >= 0 ? `+${formatNumberFull(offlineTotalNet)} 💰 у Касу` : `${formatNumberFull(offlineTotalNet)} 💰 з Каси`;
+            const prodStr = offlineTotalProduced > 0 ? ` • вироблено +${offlineTotalProduced} од.` : "";
+            setGameStatus(`🤖 Офлайн-звіт ботів ЦЗ: виконано ${formatNumberFull(offlineTotalOrders)} замовлень (${netStr}${prodStr})!`);
         }
     } catch (e) {
     } finally {
@@ -3344,6 +3629,7 @@ window.buySuppliesFromFactory = async function (buyerPlotId, factoryPlotId, mode
             return cur;
         });
 
+        if (factoryTax > 0) depositToCityTreasury(factoryTax);
         sfx.win();
         renderAll();
         if (fromWallet > 0) await saveGame();
@@ -3810,6 +4096,7 @@ function startCreditTimer() {
         checkDepositInterest();
         checkPassiveRentIncome();
         processOwnerBotWorkers();
+        checkCityGovLifecycleAndUpkeep();
         const waveSec = getCurrentWaveSecLeft();
         document.querySelectorAll(".js-wave-sec").forEach(el => {
             el.textContent = waveSec + "с";
@@ -4474,106 +4761,581 @@ function renderOwnerBusinessesHub() {
     }).join("");
 }
 
-// ===== ВКЛАДКА «🏛️ ПОЛІТИКА» =====
-window.saveAdminTaxPolicy = async function () {
-    if (!isAdminUser()) return;
-    const resTurn = Math.max(0, Math.min(50, Number($("pol_res_turn")?.value) || 8));
-    const resLand = Math.max(0.1, Math.min(5, Number($("pol_res_land")?.value) || 0.4));
-    const comTurn = Math.max(0, Math.min(50, Number($("pol_com_turn")?.value) || 12));
-    const comLand = Math.max(0.1, Math.min(5, Number($("pol_com_land")?.value) || 0.5));
-    const indTurn = Math.max(0, Math.min(50, Number($("pol_ind_turn")?.value) || 16));
-    const indLand = Math.max(0.1, Math.min(5, Number($("pol_ind_land")?.value) || 0.6));
+// ===== ВКЛАДКА «🏛️ ПОЛІТИКА»: ВИБОРИ МЕРА, МІСЬКА КАЗНА, ПОДАТКИ, ІМПІЧМЕНТ І ПЕРЕЗОНУВАННЯ (v6.0.0) =====
+window.switchPoliticsSubtab = function (sub) {
+    activePoliticsSubtab = sub;
+    ["gov", "elections", "mayor", "ledger"].forEach(k => {
+        const btn = $("ptab-" + k);
+        const box = $("pol-sub-" + k);
+        if (btn) btn.classList.toggle("active", k === sub);
+        if (box) box.style.display = k === sub ? "flex" : "none";
+    });
+    renderPoliticsPage();
+};
+
+function getMyTotalCapital() {
+    return (Number(gameState.coins) || 0) + (Number(gameState.deposit?.amount) || 0);
+}
+
+window.runForMayor = async function () {
+    if (!currentUser) return;
+    if (cityGov.phase === "active") {
+        return showDialog("Зараз править мер!", `У Ковелі вже є чинний мер (${cityGov.mayor}). Наступні вибори відкриються після завершення каденції або при імпічменті.`, "🏛️");
+    }
+    const myCap = getMyTotalCapital();
+    if (myCap < MAYOR_MIN_CAPITAL) {
+        return showDialog(
+            "Недостатньо капіталу для балотування!",
+            `Щоб подати кандидатуру в мери Ковеля, потрібно мати капітал не менше ${formatNumberFull(MAYOR_MIN_CAPITAL)} 💰 (гаманець + депозит).
+
+Ваш поточний капітал: ${formatNumberFull(myCap)} 💰.`,
+            "💰"
+        );
+    }
+    if (cityGov.lastMayor === currentUser && (Number(cityGov.consecutiveTerms) || 0) >= MAYOR_MAX_CONSECUTIVE_TERMS) {
+        return showDialog(
+            "Ліміт 2 терміни поспіль!",
+            `Ви вже були мером Ковеля ${MAYOR_MAX_CONSECUTIVE_TERMS} рази поспіль. За статутом міста потрібно пропустити хоча б 1 каденцію, перш ніж знову балотуватись!`,
+            "⚖️"
+        );
+    }
+
+    const slogan = ($("election-slogan-input")?.value || "").trim().slice(0, 120) || "Низькі податки, повна казна і розвиток Ковеля!";
+
+    try {
+        await runTransaction(ref(db, "users/admin/clicker/cityGov"), (cur) => {
+            const g = cur ? { ...createDefaultCityGov(), ...cur } : createDefaultCityGov();
+            if (g.phase === "active") return;
+            const now = Date.now();
+            if (g.phase !== "election" || !g.election) {
+                g.phase = "election";
+                g.election = {
+                    id: "el_" + now,
+                    startedAt: now,
+                    endsAt: now + ELECTION_DURATION_MS,
+                    candidates: {},
+                    votes: {}
+                };
+            }
+            if (!g.election.candidates) g.election.candidates = {};
+            g.election.candidates[currentUser] = {
+                slogan,
+                capitalAtReg: myCap,
+                registeredAt: now
+            };
+            return g;
+        });
+        sfx.win();
+        setGameStatus(`🗳️ Ви подали кандидатуру в Мери Ковеля! Вибори триватимуть 24 години.`);
+        showDialog("Кандидатуру зареєстровано!", `Ви у списку кандидатів у Мери м. Ковель!
+Ваш слоган: «${slogan}»
+
+Голосування триває 24 години. Гравці можуть віддати 1 голос за період виборів.`, "🗳️");
+    } catch (e) {
+        showDialog("Помилка", e.message, "⚠️");
+    }
+};
+
+window.voteForMayorCandidate = async function (candidateName) {
+    if (!currentUser || cityGov.phase !== "election" || !cityGov.election) return;
+    if (cityGov.election.votes && cityGov.election.votes[currentUser]) {
+        return showDialog("Ви вже проголосували!", `У цьому періоді виборів ваш голос уже віддано за «${cityGov.election.votes[currentUser]}». Голосувати можна лише 1 раз за період!`, "🗳️");
+    }
+    try {
+        await runTransaction(ref(db, "users/admin/clicker/cityGov"), (cur) => {
+            if (!cur || cur.phase !== "election" || !cur.election) return;
+            if (!cur.election.votes) cur.election.votes = {};
+            if (cur.election.votes[currentUser]) return;
+            if (!cur.election.candidates || !cur.election.candidates[candidateName]) return;
+            cur.election.votes[currentUser] = candidateName;
+            return cur;
+        });
+        sfx.win();
+        setGameStatus(`✅ Ваш голос на виборах Мера Ковеля віддано за «${candidateName}»!`);
+    } catch (e) {
+        showDialog("Помилка", e.message, "⚠️");
+    }
+};
+
+window.voteImpeachMayor = async function () {
+    if (!currentUser || cityGov.phase !== "active" || !cityGov.mayor) return;
+    if (cityGov.mayor === currentUser) {
+        return showDialog("Неможливо", "Ви не можете голосувати за власний імпічмент.", "ℹ️");
+    }
+    if (cityGov.impeachVotes && cityGov.impeachVotes[currentUser]) {
+        return showDialog("Голос уже враховано", "Ви вже підписали петицію за імпічмент чинного мера.", "⚖️");
+    }
+    let impeachedNow = false;
+    try {
+        await runTransaction(ref(db, "users/admin/clicker/cityGov"), (cur) => {
+            if (!cur || cur.phase !== "active" || !cur.mayor) return;
+            if (!cur.impeachVotes) cur.impeachVotes = {};
+            cur.impeachVotes[currentUser] = true;
+            const totalVotes = Object.keys(cur.impeachVotes).length;
+            if (totalVotes >= IMPEACHMENT_VOTES_REQUIRED) {
+                impeachedNow = true;
+                const txNow = Date.now();
+                cur.lastTermReport = {
+                    mayor: cur.mayor,
+                    startedAt: cur.termStartAt,
+                    endedAt: txNow,
+                    impeached: true,
+                    treasuryEnd: Math.max(0, Number(cur.treasury) || 0),
+                    ...(cur.termStats || createDefaultCityGov().termStats)
+                };
+                cur.phase = "none";
+                cur.mayor = null;
+                cur.termStartAt = 0;
+                cur.termEndAt = 0;
+                cur.impeachVotes = {};
+            }
+            return cur;
+        });
+        if (impeachedNow) {
+            await set(ref(db, "users/admin/clicker/cityPolicy"), {
+                ...DEFAULT_CITY_TAX_POLICY,
+                updatedAt: Date.now(),
+                updatedBy: "Імпічмент мера (звичайні правила)"
+            }).catch(() => {});
+            sfx.win();
+            showDialog("Імпічмент відбувся!", "Мера достроково відсторонено від влади! Опубліковано повний звіт його правління (включно з тим, скільки він вкрав із казни), а податки повернуто до базових.", "⚖️");
+        } else {
+            sfx.click();
+            setGameStatus("⚖️ Ваш голос за імпічмент мера враховано!");
+        }
+    } catch (e) {
+        showDialog("Помилка", e.message, "⚠️");
+    }
+};
+
+window.saveMayorTaxPolicy = async function () {
+    if (!canManageCity()) return;
+    // Строгі рамки для балансу: оборот 5% – 25%, земля 0.2% – 1.5%/год
+    const resTurn = Math.max(5, Math.min(25, Math.round(Number($("pol_res_turn")?.value) || 8)));
+    const resLand = Math.max(0.2, Math.min(1.5, +(Number($("pol_res_land")?.value) || 0.4).toFixed(1)));
+    const comTurn = Math.max(5, Math.min(25, Math.round(Number($("pol_com_turn")?.value) || 12)));
+    const comLand = Math.max(0.2, Math.min(1.5, +(Number($("pol_com_land")?.value) || 0.5).toFixed(1)));
+    const indTurn = Math.max(5, Math.min(25, Math.round(Number($("pol_ind_turn")?.value) || 16)));
+    const indLand = Math.max(0.2, Math.min(1.5, +(Number($("pol_ind_land")?.value) || 0.6).toFixed(1)));
 
     const newPolicy = {
         residential: { turnoverTaxPct: resTurn, landTaxPct: resLand },
         commercial:  { turnoverTaxPct: comTurn, landTaxPct: comLand },
         industrial:  { turnoverTaxPct: indTurn, landTaxPct: indLand },
         updatedAt: Date.now(),
-        updatedBy: currentUser
+        updatedBy: isCurrentMayor() ? `Мер ${currentUser}` : `Адмін ${currentUser}`
     };
 
     try {
-        await set(ref(db, `users/${currentUser}/clicker/cityPolicy`), newPolicy);
+        await set(ref(db, "users/admin/clicker/cityPolicy"), newPolicy);
         cityTaxPolicy = newPolicy;
         sfx.win();
         renderAll();
-        setGameStatus("🏛️ Податкову політику м. Ковель оновлено для всіх гравців!");
-        showDialog("Податки оновлено!", "Нові податкові ставки для Житлової, Комерційної та Промислової зон набули чинності!", "🏛️");
+        setGameStatus("👑 Податкові ставки міста Ковель оновлено!");
+        showDialog("Податки затверджено!", `Нові ставки набули чинності:
+🏡 Житлова: ${resTurn}% оборот / ${resLand}% земля
+🏪 Комерція: ${comTurn}% оборот / ${comLand}% земля
+🏭 Промзона: ${indTurn}% оборот / ${indLand}% земля`, "🏛️");
+    } catch (e) {
+        showDialog("Помилка", e.message, "⚠️");
+    }
+};
+window.saveAdminTaxPolicy = window.saveMayorTaxPolicy;
+
+window.claimMayorOfficialSalary = async function () {
+    if (!isCurrentMayor()) return;
+    const now = Date.now();
+    const lastClaim = Number(cityGov.lastSalaryClaimAt) || Number(cityGov.termStartAt) || now;
+    const hrs = Math.floor((now - lastClaim) / HOUR_MS);
+    if (hrs < 1) {
+        const rem = HOUR_MS - (now - lastClaim);
+        return showDialog("Зарплата ще нараховується", `Офіційна зарплата мера (${MAYOR_SALARY_PER_HOUR} 💰/год) буде доступна через ${formatDuration(rem)}.`, "💵");
+    }
+    const maxPay = hrs * MAYOR_SALARY_PER_HOUR;
+    let paidAmt = 0;
+    try {
+        await runTransaction(ref(db, "users/admin/clicker/cityGov"), (cur) => {
+            if (!cur || cur.phase !== "active" || cur.mayor !== currentUser) return;
+            const avail = Math.max(0, Math.floor(Number(cur.treasury) || 0));
+            const pay = Math.min(avail, maxPay);
+            if (pay <= 0) return;
+            paidAmt = pay;
+            cur.treasury = avail - pay;
+            if (cur.treasury < CITY_UPKEEP_PER_HOUR) cur.inDeficit = cur.treasury <= 0;
+            cur.lastSalaryClaimAt = (Number(cur.lastSalaryClaimAt) || Number(cur.termStartAt) || now) + hrs * HOUR_MS;
+            if (!cur.termStats) cur.termStats = createDefaultCityGov().termStats;
+            cur.termStats.salaryPaid = (Number(cur.termStats.salaryPaid) || 0) + pay;
+            return cur;
+        });
+        if (paidAmt <= 0) {
+            return showDialog("Міська Казна порожня!", "У бюджеті Ковеля немає коштів навіть на офіційну зарплату мера.", "💸");
+        }
+        gameState.coins += paidAmt;
+        markLocalCoinsChanged();
+        sfx.win();
+        renderAll();
+        await saveGame();
+        setGameStatus(`💵 Ви отримали офіційну зарплату мера за ${hrs} год: +${formatNumberFull(paidAmt)} 💰!`);
+    } catch (e) {
+        showDialog("Помилка", e.message, "⚠️");
+    }
+};
+
+window.stealFromCityTreasury = async function (takeAll = false) {
+    if (!isCurrentMayor()) return;
+    const curT = Math.max(0, Math.floor(Number(cityGov.treasury) || 0));
+    if (curT <= 0) {
+        return showDialog("Казна порожня", "У міській казні зараз 0 💰 — красти нічого!", "🕵️");
+    }
+    const rawInp = Math.floor(Number($("mayor-steal-input")?.value) || 0);
+    const reqAmt = takeAll ? curT : Math.min(curT, rawInp);
+    if (reqAmt <= 0) {
+        return showDialog("Вкажіть суму", "Введіть суму, яку хочете тихо вивести з міської казни, або натисніть «Вивести все».", "🕵️");
+    }
+
+    let stolenNow = 0;
+    try {
+        await runTransaction(ref(db, "users/admin/clicker/cityGov"), (cur) => {
+            if (!cur || cur.phase !== "active" || cur.mayor !== currentUser) return;
+            const avail = Math.max(0, Math.floor(Number(cur.treasury) || 0));
+            const take = Math.min(avail, reqAmt);
+            if (take <= 0) return;
+            stolenNow = take;
+            cur.treasury = avail - take;
+            if (cur.treasury <= 0) cur.inDeficit = true;
+            if (!cur.termStats) cur.termStats = createDefaultCityGov().termStats;
+            cur.termStats.stolenTotal = (Number(cur.termStats.stolenTotal) || 0) + take;
+            return cur;
+        });
+        if (stolenNow <= 0) return;
+        gameState.coins += stolenNow;
+        markLocalCoinsChanged();
+        if ($("mayor-steal-input")) $("mayor-steal-input").value = "";
+        sfx.good();
+        renderAll();
+        await saveGame();
+        setGameStatus(`🕵️ Ви тихо вивели +${formatNumberFull(stolenNow)} 💰 із Міської Казни у свій гаманець (правда відкриється в кінці терміну або при імпічменті)!`);
+    } catch (e) {
+        showDialog("Помилка", e.message, "⚠️");
+    }
+};
+
+window.mayorRezoneFreePlot = async function (plotId, targetZone) {
+    if (!canManageCity()) return;
+    const p = MAP_PLOTS_BASE.find(x => x.id === Number(plotId));
+    if (!p) return;
+    if (getOwnedPlotData(p.id)) {
+        return showDialog("Ділянка вже зайнята!", "Мер може змінювати спеціалізацію ТІЛЬКИ незайнятих (вільних) земельних ділянок!", "🚫");
+    }
+    if (p.zone === targetZone) return;
+    const curT = Math.max(0, Math.floor(Number(cityGov.treasury) || 0));
+    if (curT < REZONE_PLOT_COST) {
+        return showDialog("Недостатньо коштів у Казні!", `Перезонування 1 вільної ділянки коштує ${formatNumberFull(REZONE_PLOT_COST)} 💰 із Міської Казни (зараз у Казні: ${formatNumberFull(curT)} 💰).`, "🏛️");
+    }
+
+    let ok = false;
+    try {
+        await runTransaction(ref(db, "users/admin/clicker/cityGov"), (cur) => {
+            const g = cur ? { ...createDefaultCityGov(), ...cur } : createDefaultCityGov();
+            const avail = Math.max(0, Math.floor(Number(g.treasury) || 0));
+            if (avail < REZONE_PLOT_COST) return;
+            g.treasury = avail - REZONE_PLOT_COST;
+            if (!g.zoneOverrides) g.zoneOverrides = {};
+            g.zoneOverrides[String(p.id)] = targetZone;
+            if (!g.termStats) g.termStats = createDefaultCityGov().termStats;
+            g.termStats.rezonedCount = (Number(g.termStats.rezonedCount) || 0) + 1;
+            ok = true;
+            return g;
+        });
+        if (!ok) return showDialog("Не вдалося", "У Казні не вистачило коштів на перезонування.", "⚠️");
+        sfx.win();
+        applyZoneOverridesToMapPlots();
+        renderAll();
+        if (selectedPlotId === p.id) showMapInfo(p.id);
+        setGameStatus(`🗺️ Мер змінив спеціалізацію ділянки «${p.name}» на ${ZONE_INFO[targetZone].name} (-${formatNumberFull(REZONE_PLOT_COST)} 💰 з Казни)!`);
     } catch (e) {
         showDialog("Помилка", e.message, "⚠️");
     }
 };
 
 function renderPoliticsPage() {
-    const zonesGrid = $("politics-zones-grid");
-    const adminBox = $("politics-admin-box");
-    const adminCtrl = $("politics-admin-controls");
-    const ledgerEl = $("politics-player-ledger");
-    if (!zonesGrid || !ledgerEl) return;
-
-    const zonesOrder = [
-        { key: "residential", cls: "res" },
-        { key: "commercial",  cls: "com" },
-        { key: "industrial",  cls: "ind" }
-    ];
-
-    zonesGrid.innerHTML = zonesOrder.map(({ key, cls }) => {
-        const zInfo = ZONE_INFO[key];
-        const rates = getZoneTaxRates(key);
-        const sampleLandTax = Math.round(zInfo.basePrice * (rates.landTaxPct / 100));
-        return `
-            <div class="politics-card ${cls}">
-                <div class="politics-card-title">${zInfo.name}</div>
-                <div style="font-size:11px;color:#333;min-height:30px">${escapeHtml(zInfo.desc)}</div>
-                <div class="politics-rate-row">
-                    <span>🧾 Податок з обороту / замовлень:</span>
-                    <span class="politics-rate-val">${rates.turnoverTaxPct}%</span>
-                </div>
-                <div class="politics-rate-row">
-                    <span>🌍 Податок на землю (щогодини):</span>
-                    <span class="politics-rate-val">${rates.landTaxPct}% / год</span>
-                </div>
-                <div style="font-size:11px;color:#004000;margin-top:2px">
-                    • Базова ціна землі: <b>${formatNumberFull(zInfo.basePrice)} 💰</b><br>
-                    • Базовий податок на землю: <b>~${formatNumberFull(sampleLandTax)} 💰/год</b>
-                </div>
-            </div>
-        `;
-    }).join("");
-
-    if (adminBox && adminCtrl) {
-        if (isAdminUser()) {
-            adminBox.style.display = "block";
-            const rRes = getZoneTaxRates("residential");
-            const rCom = getZoneTaxRates("commercial");
-            const rInd = getZoneTaxRates("industrial");
-            adminCtrl.innerHTML = `
-                <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:6px;font-size:11px">
-                    <div style="background:#fff;padding:6px;border:1px solid #808080">
-                        <b>🏡 Житлова зона:</b><br>
-                        Оборот (%): <input type="number" id="pol_res_turn" class="input-field" value="${rRes.turnoverTaxPct}" min="0" max="50" style="max-width:60px;padding:2px 4px"><br>
-                        Земля (%/год): <input type="number" id="pol_res_land" class="input-field" value="${rRes.landTaxPct}" step="0.1" min="0.1" max="5" style="max-width:60px;padding:2px 4px;margin-top:3px">
-                    </div>
-                    <div style="background:#fff;padding:6px;border:1px solid #808080">
-                        <b>🏪 Комерційна зона:</b><br>
-                        Оборот (%): <input type="number" id="pol_com_turn" class="input-field" value="${rCom.turnoverTaxPct}" min="0" max="50" style="max-width:60px;padding:2px 4px"><br>
-                        Земля (%/год): <input type="number" id="pol_com_land" class="input-field" value="${rCom.landTaxPct}" step="0.1" min="0.1" max="5" style="max-width:60px;padding:2px 4px;margin-top:3px">
-                    </div>
-                    <div style="background:#fff;padding:6px;border:1px solid #808080">
-                        <b>🏭 Промислова зона:</b><br>
-                        Оборот (%): <input type="number" id="pol_ind_turn" class="input-field" value="${rInd.turnoverTaxPct}" min="0" max="50" style="max-width:60px;padding:2px 4px"><br>
-                        Земля (%/год): <input type="number" id="pol_ind_land" class="input-field" value="${rInd.landTaxPct}" step="0.1" min="0.1" max="5" style="max-width:60px;padding:2px 4px;margin-top:3px">
-                    </div>
-                </div>
-                <div class="btn-row" style="margin-top:6px">
-                    <button class="btn default" onclick="saveAdminTaxPolicy()">💾 Затвердити нові податки по місту</button>
-                </div>
-            `;
-        } else {
-            adminBox.style.display = "none";
+    const mayorTabBtn = $("ptab-mayor");
+    if (mayorTabBtn) {
+        mayorTabBtn.style.display = canManageCity() ? "inline-block" : "none";
+        if (!canManageCity() && activePoliticsSubtab === "mayor") {
+            activePoliticsSubtab = "gov";
+            ["gov", "elections", "mayor", "ledger"].forEach(k => {
+                if ($("ptab-" + k)) $("ptab-" + k).classList.toggle("active", k === "gov");
+                if ($("pol-sub-" + k)) $("pol-sub-" + k).style.display = k === "gov" ? "flex" : "none";
+            });
         }
     }
 
+    const headSub = $("politics-header-sub");
+    if (headSub) {
+        if (cityGov.phase === "active" && cityGov.mayor) {
+            headSub.textContent = `Чинний Мер Ковеля: ${cityGov.mayor} • До кінця каденції: ${formatDuration(Math.max(0, cityGov.termEndAt - Date.now()))}`;
+        } else if (cityGov.phase === "election" && cityGov.election) {
+            headSub.textContent = `🗳️ ТРИВАЮТЬ ВИБОРИ МЕРА! Залишилось: ${formatDuration(Math.max(0, cityGov.election.endsAt - Date.now()))}`;
+        } else {
+            headSub.textContent = "Мера зараз немає — діють звичайні правила міста. Подайте кандидатуру (від 25 000 💰)!";
+        }
+    }
+
+    // 1. Вкладка «🏛️ Казна і Податки»
+    const govSumEl = $("politics-gov-summary");
+    if (govSumEl) {
+        const curT = Math.max(0, Math.floor(Number(cityGov.treasury) || 0));
+        const inDef = Boolean(cityGov.inDeficit);
+        const impeachCount = Object.keys(cityGov.impeachVotes || {}).length;
+        const alreadyImpeached = Boolean(cityGov.impeachVotes && cityGov.impeachVotes[currentUser]);
+        const ts = cityGov.termStats || createDefaultCityGov().termStats;
+
+        let mayorStatusHtml = "";
+        if (cityGov.phase === "active" && cityGov.mayor) {
+            mayorStatusHtml = `
+                <div class="gov-kpi-card mayor">
+                    <span style="font-weight:bold;color:#000080">👑 ЧИННИЙ МЕР КОВЕЛЯ</span>
+                    <span class="gov-kpi-val">${escapeHtml(cityGov.mayor)}</span>
+                    <span>Залишилось правління: <b>${formatDuration(Math.max(0, cityGov.termEndAt - Date.now()))}</b></span>
+                    <span>Зібрано податків: <b>+${formatNumberFull(ts.taxCollected)} 💰</b> • Перезонувань: <b>${ts.rezonedCount || 0}</b></span>
+                    ${cityGov.mayor !== currentUser ? `
+                        <button class="btn danger" onclick="voteImpeachMayor()" ${alreadyImpeached ? "disabled" : ""} style="margin-top:4px;min-height:26px;padding:2px 8px;font-size:11px">
+                            ⚖️ ${alreadyImpeached ? `Голос за імпічмент подано (${impeachCount}/${IMPEACHMENT_VOTES_REQUIRED})` : `Імпічмент мера (${impeachCount}/${IMPEACHMENT_VOTES_REQUIRED})`}
+                        </button>
+                    ` : `<button class="btn default" onclick="switchPoliticsSubtab('mayor')" style="margin-top:4px;min-height:26px;padding:2px 8px;font-size:11px">👑 Відкрити Кабінет Мера</button>`}
+                </div>
+            `;
+        } else if (cityGov.phase === "election" && cityGov.election) {
+            const candsCnt = Object.keys(cityGov.election.candidates || {}).length;
+            const votesCnt = Object.keys(cityGov.election.votes || {}).length;
+            mayorStatusHtml = `
+                <div class="gov-kpi-card mayor">
+                    <span style="font-weight:bold;color:#000080">🗳️ ВИБОРИ МЕРА (24 ГОД)</span>
+                    <span class="gov-kpi-val">${formatDuration(Math.max(0, cityGov.election.endsAt - Date.now()))}</span>
+                    <span>Кандидатів: <b>${candsCnt}</b> • Проголосувало: <b>${votesCnt}</b></span>
+                    <button class="btn success" onclick="switchPoliticsSubtab('elections')" style="margin-top:4px;min-height:26px;padding:2px 8px;font-size:11px">🗳️ Перейти до голосування</button>
+                </div>
+            `;
+        } else {
+            mayorStatusHtml = `
+                <div class="gov-kpi-card">
+                    <span style="font-weight:bold;color:#444">🏛️ СТАТУС МІСТА: БЕЗ МЕРА</span>
+                    <span class="gov-kpi-val" style="font-size:14px;color:#333">Звичайні правила</span>
+                    <span>Податки на базовому рівні. Будь-хто з капіталом від <b>25 000 💰</b> може балотуватись!</span>
+                    <button class="btn default" onclick="switchPoliticsSubtab('elections')" style="margin-top:4px;min-height:26px;padding:2px 8px;font-size:11px">🗳️ Балотуватись у Мери</button>
+                </div>
+            `;
+        }
+
+        govSumEl.innerHTML = `
+            <div class="gov-kpi-grid">
+                <div class="gov-kpi-card ${inDef ? "deficit" : "treasury"}">
+                    <span style="font-weight:bold;color:${inDef ? "#900000" : "#006400"}">🏦 МІСЬКА КАЗНА КОВЕЛЯ</span>
+                    <span class="gov-kpi-val" style="color:${inDef ? "#900000" : "#006400"}">💰 ${formatNumberFull(curT)}</span>
+                    <span>Забезпечення міста: <b>-${formatNumberFull(CITY_UPKEEP_PER_HOUR)} 💰/год</b></span>
+                    <span>Статус: <b style="color:${inDef ? "#900000" : "#006400"}">${inDef ? "⚠️ ДЕФІЦИТ! Потік клієнтів -25%" : "✅ Місто забезпечене (100% потік)"}</b></span>
+                </div>
+                ${mayorStatusHtml}
+            </div>
+        `;
+    }
+
+    const zonesGrid = $("politics-zones-grid");
+    if (zonesGrid) {
+        const zonesOrder = [
+            { key: "residential", cls: "res" },
+            { key: "commercial",  cls: "com" },
+            { key: "industrial",  cls: "ind" }
+        ];
+        zonesGrid.innerHTML = zonesOrder.map(({ key, cls }) => {
+            const zInfo = ZONE_INFO[key];
+            const rates = getZoneTaxRates(key);
+            const sampleLandTax = Math.round(zInfo.basePrice * (rates.landTaxPct / 100));
+            return `
+                <div class="politics-card ${cls}">
+                    <div class="politics-card-title">${zInfo.name}</div>
+                    <div class="politics-rate-row">
+                        <span>🧾 Податок з обороту:</span>
+                        <span class="politics-rate-val">${rates.turnoverTaxPct}%</span>
+                    </div>
+                    <div class="politics-rate-row">
+                        <span>🌍 Податок на землю:</span>
+                        <span class="politics-rate-val">${rates.landTaxPct}% / год</span>
+                    </div>
+                    <div style="font-size:11px;color:#004000;margin-top:2px">
+                        • База землі: <b>${formatNumberFull(zInfo.basePrice)} 💰</b> (~${formatNumberFull(sampleLandTax)}/год)
+                    </div>
+                </div>
+            `;
+        }).join("");
+    }
+
+    // Підсумковий звіт минулого мера (правда про вкрадені гроші!)
+    const reportEl = $("politics-last-report-box");
+    if (reportEl) {
+        const rep = cityGov.lastTermReport;
+        if (!rep) {
+            reportEl.innerHTML = "";
+        } else {
+            const stolen = Math.max(0, Number(rep.stolenTotal) || 0);
+            const verdict = stolen > 0
+                ? `<span style="color:#900000;font-weight:bold">🕵️ РОЗКРИТО КОРУПЦІЮ: мер таємно вкрав із Казни ${formatNumberFull(stolen)} 💰!</span>`
+                : `<span style="color:#006400;font-weight:bold">✅ ЧЕСНИЙ МЕР: з міської казни не вкрадено жодної монети (0 💰)!</span>`;
+            reportEl.innerHTML = `
+                <div class="group-box" data-label="📋 Підсумки правління минулого мера: ${escapeHtml(rep.mayor)} ${rep.impeached ? "(ЗНЯТО ІМПІЧМЕНТОМ!)" : "(2 тижні завершено)"}">
+                    <div class="mayor-report-box">
+                        <div>• Зібрано податків у міську казну: <b style="color:#006400">+${formatNumberFull(rep.taxCollected || 0)} 💰</b></div>
+                        <div>• Витрачено на забезпечення міста (дороги/комуналка): <b>${formatNumberFull(rep.upkeepSpent || 0)} 💰</b> (годин дефіциту: <b>${rep.deficitHours || 0}</b>)</div>
+                        <div>• Офіційна зарплата мера: <b>${formatNumberFull(rep.salaryPaid || 0)} 💰</b> • Перезоновано ділянок: <b>${rep.rezonedCount || 0}</b></div>
+                        <div>• Залишок у казні на кінець терміну: <b>${formatNumberFull(rep.treasuryEnd || 0)} 💰</b></div>
+                        <div style="border-top:1px solid #808080;padding-top:5px;margin-top:2px">${verdict}</div>
+                    </div>
+                </div>
+            `;
+        }
+    }
+
+    // 2. Вкладка «🗳️ Вибори Мера»
+    const elBody = $("politics-elections-body");
+    if (elBody) {
+        const myCap = getMyTotalCapital();
+        const blockedByTerms = cityGov.lastMayor === currentUser && (Number(cityGov.consecutiveTerms) || 0) >= MAYOR_MAX_CONSECUTIVE_TERMS;
+
+        if (cityGov.phase === "active" && cityGov.mayor) {
+            elBody.innerHTML = `
+                <div class="group-box" data-label="👑 Зараз триває каденція Мера">
+                    <div style="font-size:12px;line-height:1.5">
+                        Чинний мер Ковеля: <b style="color:#000080">${escapeHtml(cityGov.mayor)}</b> (термін #${cityGov.consecutiveTerms || 1} з макс. 2 поспіль).<br>
+                        До завершення 2-тижневої каденції: <b>${formatDuration(Math.max(0, cityGov.termEndAt - Date.now()))}</b>.<br>
+                        Після завершення каденції (або дострокового імпічменту у вкладці «🏛️ Казна і Податки») розпочнуться нові 24-годинні вибори!
+                    </div>
+                </div>
+            `;
+        } else {
+            const isElectionOpen = cityGov.phase === "election" && cityGov.election;
+            const cands = isElectionOpen ? (cityGov.election.candidates || {}) : {};
+            const votes = isElectionOpen ? (cityGov.election.votes || {}) : {};
+            const myVote = votes[currentUser] || null;
+            const alreadyCand = Boolean(cands[currentUser]);
+
+            const counts = {};
+            Object.keys(cands).forEach(c => { counts[c] = 0; });
+            Object.values(votes).forEach(v => { if (counts[v] !== undefined) counts[v]++; });
+            const candNames = Object.keys(cands).sort((a, b) => counts[b] - counts[a]);
+
+            const candsHtml = candNames.length
+                ? candNames.map(cName => {
+                    const cObj = cands[cName];
+                    const isMyPick = myVote === cName;
+                    return `
+                        <div class="election-cand-card${isMyPick ? " voted" : ""}">
+                            <div>
+                                <div style="font-weight:bold;color:#000080;font-size:13px">👤 ${escapeHtml(cName)} <span style="color:#006400">(${counts[cName]} голосів)</span></div>
+                                <div style="font-size:11px;color:#333">«${escapeHtml(cObj?.slogan || "")}»</div>
+                            </div>
+                            <div>
+                                ${myVote
+                                    ? `<span style="font-weight:bold;color:${isMyPick ? "#006400" : "#666"};font-size:11px">${isMyPick ? "✓ Ваш голос" : "Ви вже проголосували"}</span>`
+                                    : `<button class="btn success" onclick="voteForMayorCandidate('${escapeHtml(cName)}')" style="min-height:28px;padding:3px 12px;font-size:11px;font-weight:bold">🗳️ Голосувати</button>`
+                                }
+                            </div>
+                        </div>
+                    `;
+                }).join("")
+                : `<div class="muted" style="text-align:center;padding:12px">Поки немає жодного кандидата. Станьте першим, щоб відкрити 24-годинне голосування!</div>`;
+
+            elBody.innerHTML = `
+                <div class="group-box" data-label="✍️ Подати кандидатуру в Мери Ковеля (поріг: 25 000 💰, термін: 2 тижні)">
+                    <div style="font-size:11px;color:#333;margin-bottom:6px">
+                        • Ваш капітал (гаманець + депозит): <b style="color:${myCap >= MAYOR_MIN_CAPITAL ? "#006400" : "#900000"}">${formatNumberFull(myCap)} 💰</b> (потрібно мінімум <b>25 000 💰</b>).<br>
+                        • Обиратись можна максимум <b>2 рази поспіль</b>. Зарплата мера: <b>${MAYOR_SALARY_PER_HOUR} 💰/год</b> із казни.
+                    </div>
+                    ${alreadyCand
+                        ? `<div style="color:#006400;font-weight:bold;font-size:12px">✓ Ви вже зареєстровані як кандидат на цих виборах!</div>`
+                        : (blockedByTerms
+                            ? `<div style="color:#900000;font-weight:bold;font-size:12px">⚖️ Ви вже відбули 2 терміни поспіль і маєте пропустити ці вибори.</div>`
+                            : `<div class="bank-input-wrap">
+                                <input type="text" id="election-slogan-input" class="input-field" placeholder="Ваш передвиборчий слоган..." maxlength="110">
+                                <button class="btn default" onclick="runForMayor()" ${myCap < MAYOR_MIN_CAPITAL ? "disabled" : ""} style="min-height:30px;padding:4px 12px;font-size:12px;font-weight:bold">🏛️ Балотуватись</button>
+                               </div>`)
+                    }
+                </div>
+                <div class="group-box" data-label="${isElectionOpen ? `🗳️ Бюлетень виборів (до кінця: ${formatDuration(Math.max(0, cityGov.election.endsAt - Date.now()))})` : "🗳️ Список кандидатів"}">
+                    <div style="display:flex;flex-direction:column;gap:6px">${candsHtml}</div>
+                </div>
+            `;
+        }
+    }
+
+    // 3. Вкладка «👑 Кабінет Мера»
+    const mayorCab = $("politics-mayor-cabinet");
+    if (mayorCab && canManageCity()) {
+        const rRes = getZoneTaxRates("residential");
+        const rCom = getZoneTaxRates("commercial");
+        const rInd = getZoneTaxRates("industrial");
+        const curT = Math.max(0, Math.floor(Number(cityGov.treasury) || 0));
+        const now = Date.now();
+        const lastSal = Number(cityGov.lastSalaryClaimAt) || Number(cityGov.termStartAt) || now;
+        const readyHrs = isCurrentMayor() ? Math.floor((now - lastSal) / HOUR_MS) : 0;
+        const readyPay = readyHrs * MAYOR_SALARY_PER_HOUR;
+
+        mayorCab.innerHTML = `
+            <div class="group-box" data-label="⚖️ Податкові ставки по зонах (Оборот: 5%–25% | Земля: 0.2%–1.5%/год)">
+                <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:6px;font-size:11px">
+                    <div style="background:#fff;padding:6px;border:1px solid #808080">
+                        <b>🏡 Житлова зона:</b><br>
+                        Оборот (5–25%): <input type="number" id="pol_res_turn" class="input-field" value="${rRes.turnoverTaxPct}" min="5" max="25" style="max-width:58px;padding:2px 4px"><br>
+                        Земля (0.2–1.5%): <input type="number" id="pol_res_land" class="input-field" value="${rRes.landTaxPct}" step="0.1" min="0.2" max="1.5" style="max-width:58px;padding:2px 4px;margin-top:3px">
+                    </div>
+                    <div style="background:#fff;padding:6px;border:1px solid #808080">
+                        <b>🏪 Комерційна зона:</b><br>
+                        Оборот (5–25%): <input type="number" id="pol_com_turn" class="input-field" value="${rCom.turnoverTaxPct}" min="5" max="25" style="max-width:58px;padding:2px 4px"><br>
+                        Земля (0.2–1.5%): <input type="number" id="pol_com_land" class="input-field" value="${rCom.landTaxPct}" step="0.1" min="0.2" max="1.5" style="max-width:58px;padding:2px 4px;margin-top:3px">
+                    </div>
+                    <div style="background:#fff;padding:6px;border:1px solid #808080">
+                        <b>🏭 Промислова зона:</b><br>
+                        Оборот (5–25%): <input type="number" id="pol_ind_turn" class="input-field" value="${rInd.turnoverTaxPct}" min="5" max="25" style="max-width:58px;padding:2px 4px"><br>
+                        Земля (0.2–1.5%): <input type="number" id="pol_ind_land" class="input-field" value="${rInd.landTaxPct}" step="0.1" min="0.2" max="1.5" style="max-width:58px;padding:2px 4px;margin-top:3px">
+                    </div>
+                </div>
+                <div class="btn-row" style="margin-top:6px">
+                    <button class="btn default" onclick="saveMayorTaxPolicy()">💾 Затвердити податки по місту</button>
+                </div>
+            </div>
+
+            ${isCurrentMayor() ? `
+            <div class="group-box" data-label="💵 Офіційна зарплата Мера (${MAYOR_SALARY_PER_HOUR} 💰/год із Казни)">
+                <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;font-size:12px">
+                    <span>Накопичено за <b>${readyHrs} год</b>: <b style="color:#006400">+${formatNumberFull(readyPay)} 💰</b> (у Казні: ${formatNumberFull(curT)} 💰)</span>
+                    <button class="btn success" onclick="claimMayorOfficialSalary()" ${readyHrs < 1 ? "disabled" : ""} style="min-height:28px;padding:3px 12px;font-size:11px;font-weight:bold">💵 Забрати офіційну ЗП</button>
+                </div>
+            </div>
+
+            <div class="group-box" data-label="🕵️ Тіньовий сейф: Таємно вкрасти з Міської Казни">
+                <div class="mayor-secret-box">
+                    <div>У Міській Казні зараз: <b style="color:#006400">${formatNumberFull(curT)} 💰</b>. Вже виведено вами за каденцію: <b style="color:#900000">${formatNumberFull(cityGov.termStats?.stolenTotal || 0)} 💰</b>.</div>
+                    <div style="color:#555">Увага: інші гравці не бачать крадіжку одразу, але якщо Казна спорожніє — впаде забезпечення міста (-25% клієнтів) і жителі можуть запустити <b>Імпічмент</b>! У кінці терміну правда буде показана всім.</div>
+                    <div class="bank-input-wrap">
+                        <input type="number" id="mayor-steal-input" class="input-field" placeholder="Сума..." min="1" max="${curT}" style="max-width:110px">
+                        <button class="btn danger" onclick="stealFromCityTreasury(false)" ${curT <= 0 ? "disabled" : ""} style="min-height:28px;padding:3px 10px;font-size:11px">🕵️ Вкрасти суму</button>
+                        <button class="btn danger" onclick="stealFromCityTreasury(true)" ${curT <= 0 ? "disabled" : ""} style="min-height:28px;padding:3px 10px;font-size:11px;font-weight:bold">💰 Обчистити всю Казну</button>
+                    </div>
+                </div>
+            </div>
+            ` : ""}
+
+            <div class="group-box" data-label="🗺️ Перезонування вільної землі (${formatNumberFull(REZONE_PLOT_COST)} 💰 з Казни)">
+                <div style="font-size:11px;color:#333">
+                    Щоб змінити спеціалізацію будь-якої <b>незайнятої</b> ділянки (Житлова ↔ Комерція ↔ Промзона), відкрийте вкладку <b>«🗺️ Мапа»</b>, натисніть на вільну ділянку та оберіть нову зону в панелі мера!
+                </div>
+            </div>
+        `;
+    }
+
+    // 4. Вкладка «📊 Мої податки»
+    const ledgerEl = $("politics-player-ledger");
+    if (!ledgerEl) return;
     const myPlots = [];
     MAP_PLOTS_BASE.forEach(p => {
         const owned = getOwnedPlotData(p.id);
@@ -4588,18 +5350,15 @@ function renderPoliticsPage() {
     }
 
     const pf = getPlayerPortfolioHourlyBreakdown(currentUser);
-    const totalNetColor = pf.netTotal >= 0 ? "#006400" : "#900000";
-
     ledgerEl.innerHTML = `
         <div style="background:#fffff0;border:1px solid #808080;padding:8px;margin-bottom:8px;font-size:12px;line-height:1.5">
             <div><b>Ваші володіння:</b> ділянок <b>${pf.plotsCount}</b> (забудовано: <b>${pf.builtCount}</b>, пустих: <b>${pf.plotsCount - pf.builtCount}</b>)</div>
-            <div>• Пасивний дохід будівель: <b>0 💰/год</b> <i>(весь прибуток приносять лише працівники та бот ЦЗ)</i></div>
-            <div>• Податок на землю по всіх ділянках: <b style="color:#800000">-${formatNumberFull(pf.landTaxTotal)} 💰/год</b></div>
+            <div>• Усі ваші податки автоматично поповнюють <b>Міську Казну Ковеля</b>.</div>
             <div style="border-top:1px solid #a0a0a0;margin-top:4px;padding-top:4px;font-size:13px">
                 🏛️ <b>Обов'язковий земельний податок щогодини: <span style="color:#800000">-${formatNumberFull(pf.landTaxTotal)} 💰/год</span></b>
             </div>
         </div>
-        <div style="display:flex;flex-direction:column;gap:5px;max-height:220px;overflow-y:auto">
+        <div style="display:flex;flex-direction:column;gap:5px;max-height:240px;overflow-y:auto">
             ${myPlots.map(({ plot, owned, bld, calc }) => {
                 const zInfo = ZONE_INFO[plot.zone];
                 const wCnt = owned.workers ? Object.keys(owned.workers).length : 0;
@@ -4612,9 +5371,7 @@ function renderPoliticsPage() {
                             Податок зони з замовлень: <b>${calc.turnoverTaxPct}%</b>
                         </div>
                         <div style="display:flex;align-items:center;gap:6px">
-                            <span class="receipt-pill tax">
-                                Земля: -${formatNumberFull(calc.landTax)} 💰/год
-                            </span>
+                            <span class="receipt-pill tax">Земля: -${formatNumberFull(calc.landTax)} 💰/год</span>
                             ${!bld ? `<button class="btn danger" onclick="sellPlotToCity(${plot.id})" style="min-height:24px;min-width:auto;padding:2px 6px;font-size:10px">🏷️ Продати</button>` : ""}
                         </div>
                     </div>
@@ -5503,6 +6260,7 @@ function showMapInfo(plotId) {
 
     if (owned && owned.owner === currentUser) {
         buyWrap.style.display = "none";
+        if ($("info-mayor-rezone-wrap")) $("info-mayor-rezone-wrap").style.display = "none";
         buildSec.style.display = "flex";
         let bHtml = "";
         const hasAnyBuilding = Boolean(owned.building);
@@ -5552,6 +6310,25 @@ function showMapInfo(plotId) {
     } else {
         buildSec.style.display = "none";
         buyWrap.style.display = "flex";
+        const rezoneWrap = $("info-mayor-rezone-wrap");
+        if (rezoneWrap) {
+            if (!owned && canManageCity()) {
+                rezoneWrap.style.display = "block";
+                const curT = Math.max(0, Math.floor(Number(cityGov.treasury) || 0));
+                rezoneWrap.innerHTML = `
+                    <div class="mayor-rezone-panel">
+                        <div style="font-weight:bold;color:#000080">👑 Повноваження Мера: Перезонувати вільну землю (${formatNumberFull(REZONE_PLOT_COST)} 💰 з Казни | у Казні: ${formatNumberFull(curT)} 💰)</div>
+                        <div style="display:flex;gap:5px;flex-wrap:wrap">
+                            <button class="btn" ${p.zone === "residential" || curT < REZONE_PLOT_COST ? "disabled" : ""} onclick="mayorRezoneFreePlot(${p.id}, 'residential')" style="min-height:26px;padding:2px 8px;font-size:11px">🏡 Зробити Житловою</button>
+                            <button class="btn" ${p.zone === "commercial" || curT < REZONE_PLOT_COST ? "disabled" : ""} onclick="mayorRezoneFreePlot(${p.id}, 'commercial')" style="min-height:26px;padding:2px 8px;font-size:11px">🏪 Зробити Комерцією</button>
+                            <button class="btn" ${p.zone === "industrial" || curT < REZONE_PLOT_COST ? "disabled" : ""} onclick="mayorRezoneFreePlot(${p.id}, 'industrial')" style="min-height:26px;padding:2px 8px;font-size:11px">🏭 Зробити Промзоною</button>
+                        </div>
+                    </div>
+                `;
+            } else {
+                rezoneWrap.style.display = "none";
+            }
+        }
         if (owned) {
             buyBtn.textContent = "Зайнято (" + owned.owner + ")";
             buyBtn.disabled = true;
@@ -6270,6 +7047,7 @@ window.logout = async function () {
     if (mailInboxListener) { mailInboxListener(); mailInboxListener = null; }
     if (mailSentListener) { mailSentListener(); mailSentListener = null; }
     if (policyListener) { policyListener(); policyListener = null; }
+    if (govListener) { govListener(); govListener = null; }
     currentUser = "";
     userInboxMail = {}; userSentMail = {}; lastUnreadMailCount = 0; activeHistoryContact = "";
     if ($("admin-wipe-btn")) $("admin-wipe-btn").style.display = "none";
