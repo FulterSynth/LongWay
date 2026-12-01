@@ -1,6 +1,6 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js";
 import { getDatabase, ref, set, get, child, update, onValue, runTransaction, push } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-database.js";
-import { MiniGameManager, sfx } from "./minigames.js?v=10.0.0";
+import { MiniGameManager, sfx } from "./minigames.js?v=10.1.0";
 import {
     APP_VERSION, SAVE_INTERVAL_MS, HEARTBEAT_MS, ONLINE_THRESHOLD_MS, LEADERBOARD_LIMIT,
     HOUR_MS, DEPOSIT_RATE_PER_HOUR,
@@ -15,7 +15,7 @@ import {
     REZONE_PLOT_COST, IMPEACHMENT_VOTES_REQUIRED,
     COURSES, JOBS, ZONE_INFO, LEGACY_IND_BUILDINGS, DOBRE_MENU,
     KOVEL_CENTER, KOVEL_BOUNDS, MAP_BUILDINGS, MAP_PLOTS_BASE, firebaseConfig
-} from "./config.js?v=10.0.0";
+} from "./config.js?v=10.1.0";
 import {
     formatNumber, formatNumberFull, formatTimeAgo, formatDuration, escapeHtml,
     formatPlotCoords, getStageLabelsForZone, getBotMinWage, countPlotBots,
@@ -24,9 +24,9 @@ import {
     getCurrentWaveSecLeft, getWorkerZoneSkillBonusPct, geoDistMeters,
     getBuildingProximityBonus, getDensityBonus, getPlotNeighbors,
     countOwnedNeighbors, calcPlotPrice, getBohdanGlobalSchedule, createDefaultCityGov
-} from "./economy.js?v=10.0.0";
-import { renderSimpleBusinessCard } from "./business_ui.js?v=10.0.0";
-import { createComputerController } from "./computer_ui.js?v=10.0.0";
+} from "./economy.js?v=10.1.0";
+import { renderSimpleBusinessCard } from "./business_ui.js?v=10.1.0";
+import { createComputerController } from "./computer_ui.js?v=10.1.0";
 
 function getPlotSupplyState(plot, ownedData) {
     if (!plot || !ownedData || !ownedData.building) {
@@ -6739,9 +6739,10 @@ const computerUI = createComputerController({
             createdAt: Date.now()
         });
     },
-    likeMusicTrack: async (trackId) => {
+    likeMusicTrack: async (trackId, delta = 1) => {
         if (!trackId || trackId.startsWith("starter_")) return;
-        await runTransaction(ref(db, `musicTracks/${trackId}/likes`), (cur) => (Number(cur) || 0) + 1);
+        const step = Number(delta) < 0 ? -1 : 1;
+        await runTransaction(ref(db, `musicTracks/${trackId}/likes`), (cur) => Math.max(0, (Number(cur) || 0) + step));
     },
     saveGame: () => saveGame(),
     openComputerPage: () => window.switchPage("computer"),

@@ -1,5 +1,5 @@
-// ===== COMPUTER_UI.JS — Робочий стіл Win98 OS: Теми, Файли (.txt/.png/.wav/.kdaw), Корзина, AppShop, FL-Style KovelDAW 98, SoundKovel (v10.0.0) =====
-import { escapeHtml } from "./economy.js?v=10.0.0";
+// ===== COMPUTER_UI.JS — Робочий стіл Win98 OS: Теми, Файли (.txt/.png/.wav/.kdaw), Корзина, AppShop, FL-Style KovelDAW 98, SoundKovel (v10.1.0) =====
+import { escapeHtml } from "./economy.js?v=10.1.0";
 import {
     STARTER_MUSIC_TRACKS,
     startPatternPlayback,
@@ -7,8 +7,8 @@ import {
     isPlayingId,
     renderPatternToWavBytes,
     downloadBlobFile
-} from "./daw_music.js?v=10.0.0";
-import { createDawController } from "./daw_ui.js?v=10.0.0";
+} from "./daw_music.js?v=10.1.0";
+import { createDawController } from "./daw_ui.js?v=10.1.0";
 
 export const PC_WALLPAPERS = [
     { id: "teal98",   name: "Класика Win98 Teal", css: "radial-gradient(circle at 18% 18%, #009292 0%, #008080 65%, #006666 100%)" },
@@ -50,6 +50,7 @@ function ensurePcState(gameState) {
     if (!Array.isArray(gameState.pcTrashFiles)) gameState.pcTrashFiles = [];
     if (typeof gameState.pcNotes !== "string") gameState.pcNotes = "";
     if (typeof gameState.pcWallpaper !== "string") gameState.pcWallpaper = "teal98";
+    if (!Array.isArray(gameState.pcLikedTracks)) gameState.pcLikedTracks = [];
 
     gameState.pcInstalledApps = gameState.pcInstalledApps.filter(id => VALID_APP_IDS.has(id));
     gameState.pcTrashApps = gameState.pcTrashApps.filter(id => VALID_APP_IDS.has(id));
@@ -341,15 +342,21 @@ export function createComputerController(deps) {
             const tracks = getAllTracks();
             const listHtml = tracks.map(t => {
                 const playing = isPlayingId("track_" + t.id);
+                const isLiked = gs.pcLikedTracks.includes(t.id);
+                const isStarter = String(t.id).startsWith("starter_");
+                const displayLikes = Math.max(0, (Number(t.likes) || 0) + (isStarter && isLiked ? 1 : 0));
+                const likeStyle = isLiked
+                    ? "min-height:24px;min-width:auto;padding:2px 8px;font-size:11px;background:#ffd6e0;border-color:#d81b60;color:#880e4f;font-weight:bold"
+                    : "min-height:24px;min-width:auto;padding:2px 8px;font-size:11px";
                 return `
                     <div class="pc-list-row">
                         <div>
                             <div style="font-weight:bold;font-size:12px;color:#000080">🎵 ${escapeHtml(t.title)}</div>
-                            <div style="font-size:10px;color:#555">Автор: <b>${escapeHtml(t.author || "Гравець")}</b> • ${t.pattern?.bpm || 118} BPM • ❤️ ${Number(t.likes) || 0}</div>
+                            <div style="font-size:10px;color:#555">Автор: <b>${escapeHtml(t.author || "Гравець")}</b> • ${t.pattern?.bpm || 118} BPM • ❤️ ${displayLikes}</div>
                         </div>
                         <div style="display:flex;gap:4px;flex-wrap:wrap">
                             <button class="btn ${playing ? "danger" : "success"}" onclick="pcTrackPlay('${escapeHtml(t.id)}')" style="min-height:24px;min-width:auto;padding:2px 8px;font-size:11px">${playing ? "⏹️ Стоп" : "▶️ Грати"}</button>
-                            <button class="btn" onclick="pcTrackLike('${escapeHtml(t.id)}')" style="min-height:24px;min-width:auto;padding:2px 7px;font-size:11px">❤️ ${Number(t.likes) || 0}</button>
+                            <button class="btn" onclick="pcTrackLike('${escapeHtml(t.id)}')" style="${likeStyle}" title="${isLiked ? "Прибрати лайк" : "Поставити лайк"}">${isLiked ? "❤️" : "🤍"} ${displayLikes}</button>
                             <button class="btn default" onclick="pcTrackSaveToDesktop('${escapeHtml(t.id)}')" style="min-height:24px;min-width:auto;padding:2px 8px;font-size:11px">💾 На Стіл</button>
                             <button class="btn" onclick="pcTrackDownloadWav('${escapeHtml(t.id)}')" style="min-height:24px;min-width:auto;padding:2px 8px;font-size:11px">⬇️ .WAV</button>
                         </div>
@@ -590,7 +597,28 @@ export function createComputerController(deps) {
         startPatternPlayback(key, t.pattern, null);
         render();
     };
-    window.pcTrackLike = async function (trackId) { if (likeMusicTrack) await likeMusicTrack(trackId); render(); };
+    window.pcTrackLike = async function (trackId) {
+        const gs = getGameState();
+        ensurePcState(gs);
+        const alreadyLiked = gs.pcLikedTracks.includes(trackId);
+        const delta = alreadyLiked ? -1 : 1;
+        if (alreadyLiked) {
+            gs.pcLikedTracks = gs.pcLikedTracks.filter(id => id !== trackId);
+        } else {
+            gs.pcLikedTracks.push(trackId);
+        }
+        if (sfx && sfx.click) sfx.click();
+        render();
+        try {
+            if (likeMusicTrack && !String(trackId).startsWith("starter_")) {
+                await likeMusicTrack(trackId, delta);
+            }
+            await saveGame();
+        } catch (err) {
+            console.warn("SoundKovel like sync warning:", err);
+        }
+        render();
+    };
     window.pcTrackSaveToDesktop = async function (trackId) {
         const t = getAllTracks().find(x => x.id === trackId); if (!t || !t.pattern) return;
         const fname = `${t.title}.wav`;
