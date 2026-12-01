@@ -1,8 +1,8 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js";
 import { getDatabase, ref, set, get, child, update, onValue, runTransaction, push } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-database.js";
-import { MiniGameManager, sfx } from "./minigames.js?v=6.2.0";
+import { MiniGameManager, sfx } from "./minigames.js?v=6.2.1";
 
-const APP_VERSION = "6.2.0";
+const APP_VERSION = "6.2.1";
 const SAVE_INTERVAL_MS = 5000;
 const HEARTBEAT_MS = 30000;
 const ONLINE_THRESHOLD_MS = 5 * 60 * 1000;
@@ -399,7 +399,7 @@ const DEFAULT_CITY_TAX_POLICY = {
     updatedBy: "Міська рада Ковеля"
 };
 
-// ===== СИСТЕМА МІСЬКОЇ РАДИ, ВИБОРІВ МЕРА ТА МІСЬКОЇ КАЗНИ (v6.2.0) =====
+// ===== СИСТЕМА МІСЬКОЇ РАДИ, ВИБОРІВ МЕРА ТА МІСЬКОЇ КАЗНИ (v6.2.1) =====
 const ELECTION_DURATION_MS = 24 * 60 * 60 * 1000;      // 24 години на подачу заявок і голосування
 const MAYOR_TERM_MS = 14 * 24 * 60 * 60 * 1000;        // 14 днів (2 тижні) каденція мера
 const MAYOR_MIN_CAPITAL = 25000;                       // Мінімальний капітал (гаманець + депозит) для балотування
@@ -965,7 +965,8 @@ let authMode = "login";
 let activeBankTab = "deposit";
 let activeWorkSubtab = "shift";
 let activeBizCompartment = {};
-let selectedBizPlotId = null; selectedLiveShiftPlotId = null;
+let selectedBizPlotId = null;
+let selectedLiveShiftPlotId = null;
 let activeCourseCategory = "it";
 let activeMailSubtab = "inbox";
 let activeHistoryContact = "";
@@ -4916,7 +4917,7 @@ function renderOwnerBusinessesHub() {
     }).join("");
 }
 
-// ===== ВКЛАДКА «🏛️ ПОЛІТИКА»: ВИБОРИ МЕРА, МІСЬКА КАЗНА, ПОДАТКИ, ІМПІЧМЕНТ І ПЕРЕЗОНУВАННЯ (v6.2.0) =====
+// ===== ВКЛАДКА «🏛️ ПОЛІТИКА»: ВИБОРИ МЕРА, МІСЬКА КАЗНА, ПОДАТКИ, ІМПІЧМЕНТ І ПЕРЕЗОНУВАННЯ (v6.2.1) =====
 window.switchPoliticsSubtab = function (sub) {
     activePoliticsSubtab = sub;
     ["gov", "elections", "mayor", "ledger"].forEach(k => {
@@ -5676,8 +5677,6 @@ function renderTask() {
     }
     renderShiftLiveWorkersBoard();
 }
-
-let selectedLiveShiftPlotId = null;
 
 window.selectLiveShiftBusiness = function (plotId) {
     sfx.click();
@@ -7246,7 +7245,7 @@ window.logout = async function () {
         credit: { amount: 0, takenAt: 0, dueAt: 0, overdue: false, lastPenaltyAt: 0 },
         deposit: { amount: 0, lastInterestAt: 0, totalEarned: 0 }
     };
-    sharedPlots = {}; selectedPlotId = null; selectedBizPlotId = null;
+    sharedPlots = {}; selectedPlotId = null; selectedBizPlotId = null; selectedLiveShiftPlotId = null;
     $("game-screen").classList.remove("active");
     $("auth-window").style.display = "flex";
     $("auth-username").value = $("auth-password").value = $("auth-password2").value = "";
