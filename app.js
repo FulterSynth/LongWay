@@ -1,6 +1,6 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js";
 import { getDatabase, ref, set, get, child, update, onValue, runTransaction, push } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-database.js";
-import { MiniGameManager, sfx } from "./minigames.js?v=8.1.0";
+import { MiniGameManager, sfx } from "./minigames.js?v=8.2.0";
 import {
     APP_VERSION, SAVE_INTERVAL_MS, HEARTBEAT_MS, ONLINE_THRESHOLD_MS, LEADERBOARD_LIMIT,
     HOUR_MS, DEPOSIT_RATE_PER_HOUR,
@@ -15,7 +15,7 @@ import {
     REZONE_PLOT_COST, IMPEACHMENT_VOTES_REQUIRED,
     COURSES, JOBS, ZONE_INFO, LEGACY_IND_BUILDINGS, DOBRE_MENU,
     KOVEL_CENTER, KOVEL_BOUNDS, MAP_BUILDINGS, MAP_PLOTS_BASE, firebaseConfig
-} from "./config.js?v=8.1.0";
+} from "./config.js?v=8.2.0";
 import {
     formatNumber, formatNumberFull, formatTimeAgo, formatDuration, escapeHtml,
     formatPlotCoords, getStageLabelsForZone, getBotMinWage, countPlotBots,
@@ -24,8 +24,9 @@ import {
     getCurrentWaveSecLeft, getWorkerZoneSkillBonusPct, geoDistMeters,
     getBuildingProximityBonus, getDensityBonus, getPlotNeighbors,
     countOwnedNeighbors, calcPlotPrice, getBohdanGlobalSchedule, createDefaultCityGov
-} from "./economy.js?v=8.1.0";
-import { renderSimpleBusinessCard } from "./business_ui.js?v=8.1.0";
+} from "./economy.js?v=8.2.0";
+import { renderSimpleBusinessCard } from "./business_ui.js?v=8.2.0";
+import { createComputerController } from "./computer_ui.js?v=8.2.0";
 
 function getPlotSupplyState(plot, ownedData) {
     if (!plot || !ownedData || !ownedData.building) {
@@ -171,8 +172,9 @@ async function pullB2BAutoSupplyFromFactory(factoryPlotId, unitsRequested, b2bUn
 
 // ===== СИСТЕМА ПОТОКУ КЛІЄНТІВ, ПЕРМАНЕНТНОЇ ІНФРАСТРУКТУРИ ТА ТИМЧАСОВОЇ РЕКЛАМИ (v4.3.0) =====
 function getPlotClientsState(plot, ownedData) {
-    if (!plot || !ownedData || !ownedData.building) {
-        return { current: 0, max: 0, perHour: 0, perWave: 0, currentWaveMin: 0, rawCap: 0, adActive: false, adRemainingMs: 0, nextClientSec: 0, secPerClient: 120, workersCount: 0, clientsPerWorkerPerHour: 0, comStaffFlowBonus: 0 };
+    if (!plot || !ownedData || !ownedData.building || plot.zone === "industrial") {
+        const wCount = ownedData && ownedData.workers ? Object.keys(ownedData.workers).length : 0;
+        return { current: 0, max: 0, perHour: 0, perWave: 0, currentWaveMin: 0, rawCap: 0, adActive: false, adRemainingMs: 0, nextClientSec: 0, secPerClient: 120, workersCount: wCount, clientsPerWorkerPerHour: 0, comStaffFlowBonus: 0 };
     }
     const basePerHour = getBaseClientsPerHour(plot.zone, ownedData.building);
     const upgMap = ownedData.upgrades || {};
@@ -278,7 +280,7 @@ function buildSharedClientsBannerHtml(plot, owned, cs) {
         return `
             <div class="shared-pool-banner">
                 <div class="shared-pool-top">
-                    <span class="shared-pool-title">🏭 ВИРОБНИЦТВО СИРОВИНИ (БЕЗ ХВИЛЬ КЛІЄНТІВ):</span>
+                    <span class="shared-pool-title">🏭 ВИРОБНИЦТВО СИРОВИНИ:</span>
                     <span class="shared-pool-count">📦 ${sup.finishedStock} / ${sup.maxFinishedStock} од. на складі</span>
                 </div>
                 <div class="shared-pool-bar-wrap">
@@ -599,7 +601,12 @@ let gameState = {
     xpBoost: 0,
     lastRentAt: 0,
     credit: { amount: 0, takenAt: 0, dueAt: 0, overdue: false, lastPenaltyAt: 0 },
-    deposit: { amount: 0, lastInterestAt: 0, totalEarned: 0 }
+    deposit: { amount: 0, lastInterestAt: 0, totalEarned: 0 },
+    pcInstalledApps: ["notepad"],
+    pcTrashApps: [],
+    pcOwnedApps: ["notepad", "calc"],
+    pcNotes: "",
+    pcBestCps: 0
 };
 let sharedPlots = {};
 let mapListener = null;
@@ -2742,8 +2749,10 @@ async function doPrivateOrderStepWork(plotId) {
             }
 
             cur.supplyStock = usedFromStock ? liveStock - 1 : 0;
-            cur.clientsRemaining = Math.max(0, cLive.current - 1);
-            cur.clientsWaveMin = cLive.currentWaveMin;
+            if (p.zone !== "industrial") {
+                cur.clientsRemaining = Math.max(0, cLive.current - 1);
+                cur.clientsWaveMin = cLive.currentWaveMin;
+            }
 
             paidToWorker = activeWage;
             netOwnerTreasuryDelta = orderCashInflow - activeWage;
@@ -3126,10 +3135,12 @@ async function processOwnerBotWorkers(forceImmediate = false) {
                     if (done <= 0) return;
 
                     cur.supplyStock = stock;
-                    cur.clientsRemaining = storedClients > cLive.max
-                        ? Math.max(0, clientsPool)
-                        : Math.min(cLive.max, Math.max(0, clientsPool));
-                    cur.clientsWaveMin = cLive.currentWaveMin;
+                    if (p.zone !== "industrial") {
+                        cur.clientsRemaining = storedClients > cLive.max
+                            ? Math.max(0, clientsPool)
+                            : Math.min(cLive.max, Math.max(0, clientsPool));
+                        cur.clientsWaveMin = cLive.currentWaveMin;
+                    }
                     cur.treasury = treasury;
                     if (p.zone === "industrial") {
                         cur.finishedStock = curFin;
@@ -3986,7 +3997,7 @@ function renderPrivateJobsBoard() {
         html += `<div class="pjob-card${isCurrent ? " active-emp" : ""}">
             <div class="pjob-info">
                 <div class="pjob-title">${bld.icon} ${escapeHtml(bld.name)} — ${escapeHtml(plot.name)} <span style="font-weight:normal;font-size:11px">(${escapeHtml(zInfo.shortName)}, податок ${fin.turnoverTaxPct}%)</span></div>
-                <div class="pjob-meta">Власник: <b>${escapeHtml(owned.owner)}</b> • Штат: <b>${workersCount} роб.</b> • ${plot.zone === "industrial" ? `🏭 <b>Склад продукції: ${getPlotSupplyState(plot, owned).finishedStock}/${getPlotSupplyState(plot, owned).maxFinishedStock} од.</b> (без хвиль клієнтів)` : `👥 <b>Спільна черга: ${getPlotClientsState(plot, owned).current}/${getPlotClientsState(plot, owned).max}</b> (${getPlotClientsState(plot, owned).perHour}/год)`} • У касі: <b>${formatNumberFull(treasury)} 💰</b></div>
+                <div class="pjob-meta">Власник: <b>${escapeHtml(owned.owner)}</b> • Штат: <b>${workersCount} роб.</b> • ${plot.zone === "industrial" ? `🏭 <b>Склад продукції: ${getPlotSupplyState(plot, owned).finishedStock}/${getPlotSupplyState(plot, owned).maxFinishedStock} од.</b>` : `👥 <b>Спільна черга: ${getPlotClientsState(plot, owned).current}/${getPlotClientsState(plot, owned).max}</b> (${getPlotClientsState(plot, owned).perHour}/год)`} • У касі: <b>${formatNumberFull(treasury)} 💰</b></div>
                 <div class="pjob-wage">ЗП вам: <b>+${formatNumberFull(wage)} 💰</b>/замовл. • Чек з вашими курсами (+${fin.skillBonusPct}%): <b>${fin.grossCheck} 💰</b></div>
             </div>
             <div>${actionBtnHtml}</div>
@@ -4991,7 +5002,7 @@ function renderTask() {
             if (barEl) barEl.classList.add("cooldown-bar");
             const pct = Math.min(100, ((workCooldownTotalMs - remMs) / workCooldownTotalMs) * 100);
             $("task-bar").style.width = pct + "%";
-            $("task-text").textContent = `⏳ Перерва між клієнтами: ${(remMs / 1000).toFixed(1)}с`;
+            $("task-text").textContent = (p && p.zone === "industrial") ? `⏳ Перерва між циклами: ${(remMs / 1000).toFixed(1)}с` : `⏳ Перерва між клієнтами: ${(remMs / 1000).toFixed(1)}с`;
         } else {
             if (barEl) barEl.classList.remove("cooldown-bar");
             $("task-bar").style.width = ((step / ORDER_STEPS_REQUIRED) * 100) + "%";
@@ -5015,7 +5026,7 @@ function renderTask() {
             <div class="task-pills-row">
                 <span class="task-info-pill wage">💵 Ваша ЗП: +${formatNumberFull(wRec.personalWage)} 💰</span>
                 ${p && p.zone === "industrial"
-                    ? `<span class="task-info-pill queue">🏭 Склад продукції: <b>${shiftSup ? shiftSup.finishedStock : 0}/${shiftSup ? shiftSup.maxFinishedStock : 0} од.</b> (без хвиль клієнтів)</span>`
+                    ? `<span class="task-info-pill queue">🏭 Склад продукції: <b>${shiftSup ? shiftSup.finishedStock : 0}/${shiftSup ? shiftSup.maxFinishedStock : 0} од.</b></span>`
                     : `<span class="task-info-pill queue">👥 Спільна черга (на ${cs.workersCount} роб.): ${cs.current}/${cs.max} ${cs.current < cs.max ? `(🌊 +${cs.perWave} за <span class="js-wave-sec">${cs.nextClientSec}с</span>)` : ""}</span>`
                 }
                 <span class="task-info-pill">${p && p.zone === "industrial" ? `⚙️ Вихід: <b>+${indOutTotal} од./цикл</b>` : `🛒 Чек: <b>${fin.grossCheck} 💰</b>`}</span>
@@ -5180,7 +5191,7 @@ function renderShiftLiveWorkersBoard() {
         ${switcherHtml}
         <div class="shift-live-header">
             <span>📡 Наживо на зміні: ${bld.icon} ${escapeHtml(bld.name)} ${isOwnerFallback ? "(ваш бізнес)" : ""}</span>
-            <span>${isInd ? `🏭 Склад продукції: <b>${getPlotSupplyState(p, owned).finishedStock}/${getPlotSupplyState(p, owned).maxFinishedStock} од.</b> (без хвиль)` : `👥 Черга: ${cs.current}/${cs.max} (🌊 +${cs.perWave} за <span class="js-wave-sec">${cs.nextClientSec}с</span>)`}</span>
+            <span>${isInd ? `🏭 Склад продукції: <b>${getPlotSupplyState(p, owned).finishedStock}/${getPlotSupplyState(p, owned).maxFinishedStock} од.</b>` : `👥 Черга: ${cs.current}/${cs.max} (🌊 +${cs.perWave} за <span class="js-wave-sec">${cs.nextClientSec}с</span>)`}</span>
         </div>
         ${bodyContent}
     `;
@@ -5256,8 +5267,12 @@ function updateWorkButtonState() {
             btn.classList.add("cooldown-active");
             if (emoji) emoji.textContent = "⏳";
             if (workCooldownReason === "order") {
-                label.textContent = `ПЕРЕРВА МІЖ КЛІЄНТАМИ (${(remMs / 1000).toFixed(1)}с)`;
-                if (sub) sub.textContent = "Замовлення закрито! Готуємо місце для наступного клієнта...";
+                const empP = MAP_PLOTS_BASE.find(x => x.id === getActiveEmployerPlotId());
+                const isIndShift = Boolean(empP && empP.zone === "industrial");
+                label.textContent = isIndShift
+                    ? `ПЕРЕРВА МІЖ ЦИКЛАМИ (${(remMs / 1000).toFixed(1)}с)`
+                    : `ПЕРЕРВА МІЖ КЛІЄНТАМИ (${(remMs / 1000).toFixed(1)}с)`;
+                if (sub) sub.textContent = isIndShift ? "Партію виготовлено! Готуємо лінію до наступного циклу..." : "Замовлення закрито! Готуємо місце для наступного клієнта...";
             } else {
                 label.textContent = `ВИКОНУЄТЬСЯ ДІЯ... (${(remMs / 1000).toFixed(1)}с)`;
                 if (sub) sub.textContent = `Завершено крок ${step} із ${ORDER_STEPS_REQUIRED}`;
@@ -6494,6 +6509,22 @@ function startCourseTimer() {
     }, 1000);
 }
 
+const computerUI = createComputerController({
+    getGameState: () => gameState,
+    saveGame: () => saveGame(),
+    markLocalCoinsChanged: () => markLocalCoinsChanged(),
+    getStatsSummary: () => ({
+        wallet: Math.max(0, Math.floor(Number(gameState.coins) || 0)),
+        myTreasury: getTotalOwnerTreasury(),
+        factoriesCount: MAP_PLOTS_BASE.filter(p => p.zone === "industrial" && getOwnedPlotData(p.id)?.building).length,
+        cityTreasury: Math.max(0, Math.floor(Number(cityGov?.treasury) || 0))
+    }),
+    sfx,
+    showToast: (msg) => setGameStatus(msg),
+    showDialog: (t, m, i) => showDialog(t, m, i),
+    renderHUD: () => renderHUD()
+});
+
 window.switchPage = function (page) {
     currentPage = page;
     if (page !== "work" && miniGames.isRunning()) {
@@ -6516,6 +6547,7 @@ window.switchPage = function (page) {
         setTimeout(() => { if (leafletMap) leafletMap.invalidateSize(); }, 60);
     }
     if (page === "bank") renderBank();
+    if (page === "computer") computerUI.render();
 };
 
 function startHeartbeat() {

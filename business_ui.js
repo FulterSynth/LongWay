@@ -5,14 +5,14 @@ import {
     INDUSTRIAL_UPGRADES,
     STATE_BOT_CANDIDATES,
     MAX_BOT_QUOTA_PER_PLOT
-} from "./config.js?v=8.1.0";
+} from "./config.js?v=8.2.0";
 import {
     formatNumberFull,
     formatDuration,
     escapeHtml,
     countPlotBots,
     getBotMinWage
-} from "./economy.js?v=8.1.0";
+} from "./economy.js?v=8.2.0";
 
 export function renderSimpleBusinessCard({
     plot,
@@ -30,7 +30,7 @@ export function renderSimpleBusinessCard({
     growthExpanded
 }) {
     const zInfo = ZONE_INFO[plot.zone] || ZONE_INFO.residential;
-    const isInd = plot.zone === "industrial";
+    const isInd = plot.zone === "industrial" || Boolean(bld && (bld.indBranch || bld.targetZone));
     const baseWage = Number(owned.wage) > 0 ? Number(owned.wage) : bld.defaultWage;
     const treasury = Math.max(0, Number(owned.treasury) || 0);
     const isOrderProfitable = fin.ownerNetMargin >= 0;
@@ -181,7 +181,7 @@ export function renderSimpleBusinessCard({
 
             ${statusHtml}
 
-            <!-- ГОЛОВНИЙ ЕКРАН БІЗНЕСУ: Каса + Черга + Склад (без зайвих вкладок!) -->
+            <!-- ГОЛОВНИЙ ЕКРАН БІЗНЕСУ: Каса + Склад -->
             <div class="simple-biz-grid">
                 <!-- Ліва колонка: Каса + Чек + ЗП -->
                 <div class="simple-panel-box" style="background:#f3fbf3;border-color:#2d7a2d">
@@ -214,11 +214,11 @@ export function renderSimpleBusinessCard({
             <div class="simple-panel-box" style="background:${isInd ? "#f5fff6" : "#f4f8ff"};border-color:${isInd ? "#2e7d32" : "#2980ff"}">
                 ${isInd ? `
                     <div class="simple-step-title">
-                        <span>🏭 Виробництво сировини (без хвиль клієнтів): <b>${2 + (sup.indOutputBonus || 0)}+ од./цикл</b>${sup.indOutputBonus > 0 ? ` <span style="color:#006400">(+${sup.indOutputBonus} від цеху)</span>` : ""}</span>
+                        <span>🏭 Виробництво сировини: <b>${2 + (sup.indOutputBonus || 0)}+ од./цикл</b>${sup.indOutputBonus > 0 ? ` <span style="color:#006400">(+${sup.indOutputBonus} від цеху)</span>` : ""}</span>
                         <span>📦 Склад: <b>${sup.finishedStock} / ${sup.maxFinishedStock} од.</b></span>
                     </div>
                     <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px">
-                        <span style="font-size:11px;color:#333">Модернізацій цеху: <b>${ownedUpgCount}/${zoneUpgrades.length}</b> • Клієнти не потрібні — продукцію закуповують бізнеси або Держзамовлення</span>
+                        <span style="font-size:11px;color:#333">Модернізацій цеху: <b>${ownedUpgCount}/${zoneUpgrades.length}</b> • Готова продукція йде на склад (закуповують бізнеси або Держзамовлення)</span>
                         <button class="btn default" onclick="toggleBizGrowthPanel(${plot.id})" style="min-height:26px;padding:2px 10px;font-size:11px;font-weight:bold">
                             ${growthExpanded ? "▲ Сховати Модернізацію заводу" : `⚙️ Модернізація заводу (${ownedUpgCount}/${zoneUpgrades.length}) ▼`}
                         </button>

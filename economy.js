@@ -12,7 +12,7 @@ import {
     BOHDAN_CYCLE_MS,
     BOHDAN_CYCLE_EPOCH,
     WAVE_INTERVAL_MS
-} from "./config.js?v=8.1.0";
+} from "./config.js?v=8.2.0";
 
 export function formatNumber(n) {
     const sign = n < 0 ? "-" : "";
