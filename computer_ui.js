@@ -1,21 +1,14 @@
-// ===== COMPUTER_UI.JS — Робочий стіл Win98 OS: Теми, Файли (.txt/.png/.wav/.kdaw), Корзина, AppShop, FL-Style KovelDAW 98, SoundKovel (v9.3.0) =====
-import { escapeHtml } from "./economy.js?v=9.3.0";
+// ===== COMPUTER_UI.JS — Робочий стіл Win98 OS: Теми, Файли (.txt/.png/.wav/.kdaw), Корзина, AppShop, FL-Style KovelDAW 98, SoundKovel (v10.0.0) =====
+import { escapeHtml } from "./economy.js?v=10.0.0";
 import {
-    DAW_STEPS,
-    DAW_INSTRUMENTS,
-    getInstrumentDef,
-    createEmptyDawProject,
-    createDawChannel,
-    normalizeToDawProject,
     STARTER_MUSIC_TRACKS,
-    previewInstrumentNote,
     startPatternPlayback,
     stopPlayback,
     isPlayingId,
-    getActivePlayStep,
     renderPatternToWavBytes,
     downloadBlobFile
-} from "./daw_music.js?v=9.3.0";
+} from "./daw_music.js?v=10.0.0";
+import { createDawController } from "./daw_ui.js?v=10.0.0";
 
 export const PC_WALLPAPERS = [
     { id: "teal98",   name: "Класика Win98 Teal", css: "radial-gradient(circle at 18% 18%, #009292 0%, #008080 65%, #006666 100%)" },
@@ -29,7 +22,7 @@ export const PC_APPS_CATALOG = [
     { id: "notepad",    name: "Блокнот 98",   icon: "📝", price: 0, category: "Текст",        desc: "Текстовий редактор із «Зберегти як...» (.txt) на робочий стіл або ПК." },
     { id: "calc",       name: "Калькулятор",  icon: "🧮", price: 0, category: "Утиліта",      desc: "Класичний калькулятор Windows 98." },
     { id: "paint",      name: "Paint 98",     icon: "🎨", price: 0, category: "Графіка",      desc: "Малювання та збереження картинок «Зберегти як...» (.png)." },
-    { id: "daw",        name: "KovelDAW 98",  icon: "🎹", price: 0, category: "Музика (DAW)", desc: "FL-стиль DAW: порожній старт, додавання інструментів, Piano Roll, проєкти (.kdaw) і рендер .WAV!" },
+    { id: "daw",        name: "KovelDAW 98",  icon: "🎹", price: 0, category: "Музика (DAW)", desc: "Повноцінна FL Studio DAW: Channel Rack, Piano Roll, Playlist (Song Mode), 8-канальний Mixer з FX, 12 синтезаторів, шаблони та стерео .WAV!" },
     { id: "soundkovel", name: "SoundKovel",   icon: "🎧", price: 0, category: "Музика",       desc: "Музична платформа: слухайте, лайкайте та скачуйте треки гравців на робочий стіл." }
 ];
 
@@ -44,10 +37,7 @@ let calcAcc = null;
 let calcOp = null;
 let calcFresh = true;
 
-// FL Studio-style DAW state (starts EMPTY!)
-let dawProject = createEmptyDawProject();
-let dawActiveChannelId = null; // which channel's Piano Roll is currently open
-let dawAddMenuOpen = false;
+// FL Studio DAW controller is created inside createComputerController
 
 let paintColor = "#000080";
 let paintSize = 4;
@@ -124,6 +114,22 @@ export function createComputerController(deps) {
         gs.pcFiles.push(fileObj);
         return fileObj;
     }
+
+    const dawCtrl = createDawController({
+        saveFileToDesktop,
+        renderDesktopIcons,
+        saveGame,
+        publishMusicTrack,
+        getCurrentUser,
+        openSoundKovel: () => window.pcOpenWindow("soundkovel"),
+        sfx,
+        showToast,
+        onTitleChange: (title) => {
+            if (activeWindowId === "daw" && setWindowTitle) {
+                setWindowTitle("🎹", `KovelDAW 98 FL — ${title || "Новий проєкт"}`);
+            }
+        }
+    });
 
     function renderDesktopIcons() {
         applyWallpaper();
@@ -207,105 +213,6 @@ export function createComputerController(deps) {
         const stop = () => { paintDrawing = false; };
         canvas.addEventListener("pointerup", stop);
         canvas.addEventListener("pointerleave", stop);
-    }
-
-    function renderDawView() {
-        const playing = isPlayingId("daw_editor");
-        const curStep = playing ? getActivePlayStep() : -1;
-        const channels = dawProject.channels || [];
-        const activeCh = channels.find(c => c.id === dawActiveChannelId) || null;
-
-        const addMenuHtml = dawAddMenuOpen ? `
-            <div class="daw-add-menu">
-                ${DAW_INSTRUMENTS.map(inst => `
-                    <button class="btn default" onclick="pcDawAddInstrument('${inst.id}')" style="min-height:26px;padding:2px 9px;font-size:11px">
-                        + ${inst.name}
-                    </button>
-                `).join("")}
-            </div>
-        ` : "";
-
-        const rackHtml = channels.length ? channels.map(ch => {
-            const def = getInstrumentDef(ch.type);
-            const isOpen = ch.id === dawActiveChannelId;
-            const noteCount = Object.values(ch.grid || {}).reduce((acc, row) => acc + (Array.isArray(row) ? row.filter(Boolean).length : 0), 0);
-            return `
-                <div class="daw-channel-row${isOpen ? " selected" : ""}">
-                    <span class="daw-ch-badge" style="background:${def.color}">${escapeHtml(ch.name)}</span>
-                    <button class="btn ${isOpen ? "success" : "default"}" onclick="pcDawOpenPianoRoll('${ch.id}')" style="min-height:24px;min-width:auto;padding:2px 9px;font-size:11px;font-weight:bold">
-                        🎹 Piano Roll (${noteCount} нот)
-                    </button>
-                    <label style="font-size:10px;color:#ddd;display:flex;align-items:center;gap:4px">
-                        🔊 <input type="range" min="0.1" max="1" step="0.05" value="${ch.volume}" onchange="pcDawSetChVol('${ch.id}', this.value)" style="width:60px">
-                    </label>
-                    <button class="btn ${ch.muted ? "danger" : ""}" onclick="pcDawToggleMute('${ch.id}')" style="min-height:22px;min-width:auto;padding:1px 7px;font-size:10px">${ch.muted ? "🔇 Mute" : "🔊 On"}</button>
-                    <button class="btn danger" onclick="pcDawRemoveChannel('${ch.id}')" style="min-height:22px;min-width:auto;padding:1px 7px;font-size:10px" title="Видалити інструмент">×</button>
-                </div>
-            `;
-        }).join("") : `
-            <div style="padding:18px;text-align:center;color:#bbb;font-size:12px">
-                🎛️ Проєкт порожній — як у новому FL Studio!<br>
-                Натисніть <b>«+ Додати інструмент»</b> вище, щоб додати Піаніно, Бас, Орган чи Ударні, а потім відкрийте <b>🎹 Piano Roll</b>.
-            </div>
-        `;
-
-        let pianoRollHtml = "";
-        if (activeCh) {
-            const def = getInstrumentDef(activeCh.type);
-            const rowsHtml = def.notes.map((note, rIdx) => {
-                const rowArr = (activeCh.grid && activeCh.grid[rIdx]) ? activeCh.grid[rIdx] : new Array(DAW_STEPS).fill(0);
-                const cells = Array.from({ length: DAW_STEPS }, (_, sIdx) => {
-                    const on = Boolean(rowArr[sIdx]);
-                    const isBeat = sIdx % 4 === 0;
-                    const isNow = sIdx === curStep;
-                    return `<button class="daw-pr-cell${on ? " on" : ""}${isBeat ? " beat" : ""}${isNow ? " now" : ""}"
-                                style="${on ? `background:${def.color};border-color:#fff` : ""}"
-                                onclick="pcDawToggleNote('${activeCh.id}', ${rIdx}, ${sIdx})"></button>`;
-                }).join("");
-                return `
-                    <div class="daw-pr-row">
-                        <button class="daw-piano-key" onclick="pcDawPreviewKey('${activeCh.type}', ${rIdx})" title="Прослухати ноту">${note.label}</button>
-                        <div class="daw-cells">${cells}</div>
-                    </div>
-                `;
-            }).join("");
-
-            pianoRollHtml = `
-                <div class="daw-pr-panel">
-                    <div class="daw-pr-head">
-                        <span>🎹 <b>Piano Roll:</b> ${escapeHtml(activeCh.name)} (клікайте по клітинках, щоб ставити ноти; клік по клавіші зліва — прослухати)</span>
-                        <button class="btn" onclick="pcDawClearChannel('${activeCh.id}')" style="min-height:22px;min-width:auto;padding:1px 7px;font-size:10px">🧹 Очистити ноти</button>
-                    </div>
-                    <div class="daw-pr-grid">${rowsHtml}</div>
-                </div>
-            `;
-        }
-
-        return `
-            <div class="daw-toolbar">
-                <button class="btn ${playing ? "danger" : "success"}" onclick="pcDawPlayToggle()" ${channels.length === 0 ? "disabled" : ""} style="min-height:28px;min-width:auto;padding:2px 12px;font-size:11px;font-weight:bold">
-                    ${playing ? "⏹️ Стоп" : "▶️ Грати"}
-                </button>
-                <label style="font-size:11px;display:flex;align-items:center;gap:4px">
-                    BPM: <input type="number" min="70" max="180" value="${dawProject.bpm}" onchange="pcDawSetBpm(this.value)" style="width:54px;height:24px;font-size:11px">
-                </label>
-                <input type="text" class="input-field" value="${escapeHtml(dawProject.title)}" oninput="pcDawSetTitle(this.value)" placeholder="Назва проєкту..." style="max-width:170px;height:24px;font-size:11px">
-                <button class="btn default" onclick="pcDawToggleAddMenu()" style="min-height:26px;min-width:auto;padding:2px 10px;font-size:11px;font-weight:bold">+ Додати інструмент</button>
-                <button class="btn" onclick="pcDawNewEmpty()" style="min-height:24px;min-width:auto;padding:2px 8px;font-size:11px">🆕 Новий</button>
-            </div>
-            ${addMenuHtml}
-            <div class="daw-rack-box">
-                <div style="font-size:10px;color:#90caf9;font-weight:bold;margin-bottom:4px">CHANNEL RACK (${channels.length} інструментів):</div>
-                ${rackHtml}
-            </div>
-            ${pianoRollHtml}
-            <div class="daw-actions-row">
-                <button class="btn default" onclick="pcDawSaveProject()" ${channels.length === 0 ? "disabled" : ""} style="min-height:28px;padding:3px 10px;font-size:11px;font-weight:bold">🎛️ Зберегти проєкт (.kdaw на Стіл)</button>
-                <button class="btn default" onclick="pcDawRenderToDesktop()" ${channels.length === 0 ? "disabled" : ""} style="min-height:28px;padding:3px 10px;font-size:11px">🎵 Рендер .WAV на Стіл</button>
-                <button class="btn" onclick="pcDawDownloadWav()" ${channels.length === 0 ? "disabled" : ""} style="min-height:28px;padding:3px 10px;font-size:11px">⬇️ Рендер .WAV на ПК</button>
-                <button class="btn success" onclick="pcDawPublish()" ${channels.length === 0 ? "disabled" : ""} style="min-height:28px;padding:3px 12px;font-size:11px;font-weight:bold">🚀 Випустити в SoundKovel</button>
-            </div>
-        `;
     }
 
     function render() {
@@ -424,8 +331,8 @@ export function createComputerController(deps) {
         }
 
         if (activeWindowId === "daw") {
-            if (setWindowTitle) setWindowTitle("🎹", `KovelDAW 98 — ${dawProject.title}`);
-            root.innerHTML = renderDawView();
+            if (setWindowTitle) setWindowTitle("🎹", `KovelDAW 98 FL — ${dawCtrl.getTitle()}`);
+            dawCtrl.mount(root);
             return;
         }
 
@@ -529,9 +436,7 @@ export function createComputerController(deps) {
         if (!f) return;
         // Якщо це проєкт .kdaw — одразу відкриваємо його в KovelDAW 98 для продовження роботи!
         if (f.type === "kdaw" && f.content) {
-            dawProject = JSON.parse(JSON.stringify(normalizeToDawProject(f.content)));
-            dawActiveChannelId = dawProject.channels.length ? dawProject.channels[0].id : null;
-            dawAddMenuOpen = false;
+            dawCtrl.loadProject(f.content);
             activeWindowId = "daw";
             if (sfx && sfx.click) sfx.click();
             if (openComputerPage) openComputerPage();
@@ -674,93 +579,6 @@ export function createComputerController(deps) {
             else if (key !== "." || !calcDisplay.includes(".")) { calcDisplay += key; }
         }
         render();
-    };
-
-    // ===== FL-Style KovelDAW 98 Handlers =====
-    window.pcDawToggleAddMenu = function () { dawAddMenuOpen = !dawAddMenuOpen; render(); };
-    window.pcDawNewEmpty = function () { stopPlayback(); dawProject = createEmptyDawProject(); dawActiveChannelId = null; dawAddMenuOpen = false; render(); };
-    window.pcDawAddInstrument = function (typeId) {
-        const ch = createDawChannel(typeId);
-        dawProject.channels.push(ch);
-        dawActiveChannelId = ch.id;
-        dawAddMenuOpen = false;
-        previewInstrumentNote(typeId, 0, 0.8);
-        render();
-    };
-    window.pcDawRemoveChannel = function (chId) {
-        dawProject.channels = dawProject.channels.filter(c => c.id !== chId);
-        if (dawActiveChannelId === chId) dawActiveChannelId = dawProject.channels[0]?.id || null;
-        if (!dawProject.channels.length) stopPlayback();
-        render();
-    };
-    window.pcDawOpenPianoRoll = function (chId) {
-        dawActiveChannelId = (dawActiveChannelId === chId) ? null : chId;
-        render();
-    };
-    window.pcDawPreviewKey = function (typeId, rIdx) { previewInstrumentNote(typeId, rIdx, 0.85); };
-    window.pcDawToggleNote = function (chId, rIdx, sIdx) {
-        const ch = dawProject.channels.find(c => c.id === chId);
-        if (!ch) return;
-        if (!ch.grid[rIdx]) ch.grid[rIdx] = new Array(DAW_STEPS).fill(0);
-        ch.grid[rIdx][sIdx] = ch.grid[rIdx][sIdx] ? 0 : 1;
-        if (ch.grid[rIdx][sIdx]) previewInstrumentNote(ch.type, rIdx, ch.volume);
-        render();
-    };
-    window.pcDawClearChannel = function (chId) {
-        const ch = dawProject.channels.find(c => c.id === chId);
-        if (!ch) return;
-        Object.keys(ch.grid).forEach(k => { ch.grid[k] = new Array(DAW_STEPS).fill(0); });
-        render();
-    };
-    window.pcDawSetChVol = function (chId, val) {
-        const ch = dawProject.channels.find(c => c.id === chId);
-        if (ch) ch.volume = Math.max(0.1, Math.min(1, Number(val) || 0.8));
-    };
-    window.pcDawToggleMute = function (chId) {
-        const ch = dawProject.channels.find(c => c.id === chId);
-        if (ch) { ch.muted = !ch.muted; render(); }
-    };
-    window.pcDawSetBpm = function (val) {
-        dawProject.bpm = Math.max(70, Math.min(180, Number(val) || 120));
-        if (isPlayingId("daw_editor")) startPatternPlayback("daw_editor", dawProject, () => { if (activeWindowId === "daw") render(); });
-    };
-    window.pcDawSetTitle = function (val) { dawProject.title = String(val || "").slice(0, 40); };
-    window.pcDawPlayToggle = function () {
-        if (isPlayingId("daw_editor")) { stopPlayback(); render(); }
-        else startPatternPlayback("daw_editor", dawProject, () => { if (activeWindowId === "daw") render(); });
-    };
-    window.pcDawSaveProject = async function () {
-        let fname = (dawProject.title || "проєкт").trim();
-        if (!fname.toLowerCase().endsWith(".kdaw")) fname += ".kdaw";
-        saveFileToDesktop(fname, "kdaw", JSON.parse(JSON.stringify(dawProject)));
-        renderDesktopIcons(); await saveGame();
-        if (showToast) showToast(`🎛️ Проєкт збережено на робочий стіл як «${fname}» — натисніть на нього, щоб продовжити!`);
-    };
-    window.pcDawRenderToDesktop = async function () {
-        let fname = (dawProject.title || "мій_трек").trim();
-        if (!fname.toLowerCase().endsWith(".wav")) fname += ".wav";
-        saveFileToDesktop(fname, "audio", JSON.parse(JSON.stringify(dawProject)));
-        renderDesktopIcons(); await saveGame();
-        if (showToast) showToast(`🎵 Аудіо відрендерено на робочий стіл як «${fname}»!`);
-    };
-    window.pcDawDownloadWav = function () {
-        let fname = (dawProject.title || "мій_трек").trim();
-        if (!fname.toLowerCase().endsWith(".wav")) fname += ".wav";
-        const wavBytes = renderPatternToWavBytes(dawProject, 2);
-        downloadBlobFile(fname, new Blob([wavBytes], { type: "audio/wav" }));
-        if (showToast) showToast(`⬇️ Завантажено рендер «${fname}»!`);
-    };
-    window.pcDawPublish = async function () {
-        if (!publishMusicTrack) return;
-        const title = (dawProject.title || "Без назви").trim().slice(0, 40);
-        await publishMusicTrack({
-            title,
-            author: getCurrentUser ? getCurrentUser() : "Гравець",
-            pattern: JSON.parse(JSON.stringify(dawProject))
-        });
-        if (sfx && sfx.win) sfx.win();
-        if (showToast) showToast(`🚀 Трек «${title}» випущено в SoundKovel!`);
-        window.pcOpenWindow("soundkovel");
     };
 
     // SoundKovel
