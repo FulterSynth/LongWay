@@ -1,8 +1,8 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js";
 import { getDatabase, ref, set, get, child, update, onValue, runTransaction, push } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-database.js";
-import { MiniGameManager, sfx } from "./minigames.js?v=6.2.1";
+import { MiniGameManager, sfx } from "./minigames.js?v=6.3.0";
 
-const APP_VERSION = "6.2.1";
+const APP_VERSION = "6.3.0";
 const SAVE_INTERVAL_MS = 5000;
 const HEARTBEAT_MS = 30000;
 const ONLINE_THRESHOLD_MS = 5 * 60 * 1000;
@@ -162,6 +162,9 @@ function getPlotSupplyState(plot, ownedData) {
         ? String(ownedData.autoRestockMode)
         : (ownedData.autoRestock === false ? "off" : "retail");
     const autoRestock = autoRestockMode !== "off";
+    const autoSupplierPlotId = (ownedData.autoSupplierPlotId !== undefined && ownedData.autoSupplierPlotId !== null && ownedData.autoSupplierPlotId !== "")
+        ? Number(ownedData.autoSupplierPlotId)
+        : null;
     const supplyLabel = ZONE_SUPPLY_NAMES[plot.zone] || "📦 Сировина і товари";
 
     return {
@@ -183,6 +186,7 @@ function getPlotSupplyState(plot, ownedData) {
         b2bEarnedTotal,
         autoRestock,
         autoRestockMode,
+        autoSupplierPlotId,
         supplyLabel
     };
 }
@@ -209,6 +213,52 @@ function getAvailableIndustrialSuppliers(buyerZone = null) {
     });
     suppliers.sort((a, b) => b.finishedStock - a.finishedStock);
     return suppliers;
+}
+
+function getAutoSupplySubscribersForFactory(factoryPlotId) {
+    const subs = [];
+    if (!sharedPlots) return subs;
+    const fid = Number(factoryPlotId);
+    MAP_PLOTS_BASE.forEach(p => {
+        if (p.zone === "industrial") return;
+        const owned = getOwnedPlotData(p.id);
+        if (!owned || !owned.building) return;
+        const sup = getPlotSupplyState(p, owned);
+        if (sup.autoRestock && sup.autoSupplierPlotId === fid) {
+            const bld = getBuildingDef(p.zone, owned.building);
+            subs.push({ plot: p, owned, bld, sup });
+        }
+    });
+    return subs;
+}
+
+async function pullB2BAutoSupplyFromFactory(factoryPlotId, unitsRequested, b2bUnitCost) {
+    if (factoryPlotId === null || factoryPlotId === undefined || unitsRequested <= 0) return { unitsBought: 0, totalCost: 0 };
+    let unitsBought = 0;
+    let totalCost = 0;
+    let factoryTax = 0;
+    try {
+        await runTransaction(ref(db, `plots/${Number(factoryPlotId)}`), (cur) => {
+            if (!cur || !cur.building) return;
+            const curFin = cur.finishedStock !== undefined ? Math.max(0, Math.floor(Number(cur.finishedStock) || 0)) : 0;
+            if (curFin <= 0) return;
+            const take = Math.min(curFin, unitsRequested);
+            const gross = Math.max(1, take * b2bUnitCost);
+            const { turnoverTaxPct } = getZoneTaxRates("industrial");
+            const tax = Math.max(1, Math.round(gross * (turnoverTaxPct / 100)));
+            const netGain = Math.max(1, gross - tax);
+            cur.finishedStock = curFin - take;
+            cur.treasury = Math.max(0, Number(cur.treasury) || 0) + netGain;
+            cur.b2bSoldUnits = (Number(cur.b2bSoldUnits) || 0) + take;
+            cur.b2bEarnedTotal = (Number(cur.b2bEarnedTotal) || 0) + netGain;
+            unitsBought = take;
+            totalCost = gross;
+            factoryTax = tax;
+            return cur;
+        });
+        if (factoryTax > 0) depositToCityTreasury(factoryTax);
+    } catch (e) {}
+    return { unitsBought, totalCost };
 }
 
 // ===== СИСТЕМА ПОТОКУ КЛІЄНТІВ, ПЕРМАНЕНТНОЇ ІНФРАСТРУКТУРИ ТА ТИМЧАСОВОЇ РЕКЛАМИ (v4.3.0) =====
@@ -399,7 +449,7 @@ const DEFAULT_CITY_TAX_POLICY = {
     updatedBy: "Міська рада Ковеля"
 };
 
-// ===== СИСТЕМА МІСЬКОЇ РАДИ, ВИБОРІВ МЕРА ТА МІСЬКОЇ КАЗНИ (v6.2.1) =====
+// ===== СИСТЕМА МІСЬКОЇ РАДИ, ВИБОРІВ МЕРА ТА МІСЬКОЇ КАЗНИ (v6.3.0) =====
 const ELECTION_DURATION_MS = 24 * 60 * 60 * 1000;      // 24 години на подачу заявок і голосування
 const MAYOR_TERM_MS = 14 * 24 * 60 * 60 * 1000;        // 14 днів (2 тижні) каденція мера
 const MAYOR_MIN_CAPITAL = 25000;                       // Мінімальний капітал (гаманець + депозит) для балотування
@@ -3076,6 +3126,28 @@ async function doPrivateOrderStepWork(plotId) {
 
     isProcessingWorkClick = true;
     const bld = getBuildingDef(p.zone, owned.building);
+
+    // Якщо на складі 0 і ввімкнено автозакупівлю з конкретного заводу Промзони — автоматично тягнемо партію зі знижкою -28% прямо з того заводу!
+    if (p.zone !== "industrial" && supPre.stock <= 0 && supPre.autoRestock && supPre.autoSupplierPlotId !== null) {
+        const wantUnits = supPre.autoRestockMode === "bulk25" ? Math.min(25, supPre.maxStock) : 1;
+        const curTreas = Math.max(0, Number(owned.treasury) || 0);
+        const maxAffordable = Math.floor(curTreas / Math.max(1, supPre.b2bUnitCost));
+        const toPull = Math.min(wantUnits, maxAffordable);
+        if (toPull > 0) {
+            const b2bRes = await pullB2BAutoSupplyFromFactory(supPre.autoSupplierPlotId, toPull, supPre.b2bUnitCost);
+            if (b2bRes.unitsBought > 0) {
+                try {
+                    await runTransaction(ref(db, `plots/${plotId}`), (cur) => {
+                        if (!cur) return cur;
+                        const sNow = Math.max(0, Math.floor(Number(cur.supplyStock) || 0));
+                        cur.supplyStock = Math.min(supPre.maxStock, sNow + b2bRes.unitsBought);
+                        cur.treasury = Math.max(0, (Number(cur.treasury) || 0) - b2bRes.totalCost);
+                        return cur;
+                    });
+                } catch (e) {}
+            }
+        }
+    }
     const wRec = getWorkerRecordOnPlot(plotId, currentUser);
     const fin = calcOrderFinancials(p.zone, bld, gameState.completedCourses, wRec.personalWage);
 
@@ -3372,7 +3444,7 @@ let lastBotCheckAt = 0;
 async function processOwnerBotWorkers(forceImmediate = false) {
     if (!currentUser || !sharedPlots || botTickInFlight) return;
     const now = Date.now();
-    if (!forceImmediate && now - lastBotCheckAt < 5000) return;
+    if (!forceImmediate && now - lastBotCheckAt < 1500) return;
     lastBotCheckAt = now;
     botTickInFlight = true;
 
@@ -3393,6 +3465,27 @@ async function processOwnerBotWorkers(forceImmediate = false) {
             for (const [botName, botData] of bots) {
                 const lastWork = Number(botData.lastWorkAt) || Number(botData.joinedAt) || 0;
                 if (now - lastWork < BOT_ORDER_INTERVAL_MS) continue;
+
+                const supBotPre = getPlotSupplyState(p, owned);
+                if (p.zone !== "industrial" && supBotPre.stock <= 0 && supBotPre.autoRestock && supBotPre.autoSupplierPlotId !== null) {
+                    const wantU = supBotPre.autoRestockMode === "bulk25" ? Math.min(25, supBotPre.maxStock) : 5;
+                    const curT = Math.max(0, Number(owned.treasury) || 0);
+                    const canAfford = Math.floor(curT / Math.max(1, supBotPre.b2bUnitCost));
+                    const pullU = Math.min(wantU, canAfford);
+                    if (pullU > 0) {
+                        const b2bPull = await pullB2BAutoSupplyFromFactory(supBotPre.autoSupplierPlotId, pullU, supBotPre.b2bUnitCost);
+                        if (b2bPull.unitsBought > 0) {
+                            try {
+                                await runTransaction(ref(db, `plots/${p.id}`), (cur) => {
+                                    if (!cur) return cur;
+                                    cur.supplyStock = Math.min(supBotPre.maxStock, Math.max(0, Math.floor(Number(cur.supplyStock) || 0)) + b2bPull.unitsBought);
+                                    cur.treasury = Math.max(0, (Number(cur.treasury) || 0) - b2bPull.totalCost);
+                                    return cur;
+                                });
+                            } catch (e) {}
+                        }
+                    }
+                }
 
                 let txOrdersDone = 0;
                 let txNetSum = 0;
@@ -3618,6 +3711,37 @@ window.setPlotAutoRestockMode = async function (plotId, mode) {
         };
         setGameStatus(labels[validMode]);
     } catch (e) {}
+};
+
+window.setPlotAutoSupplier = async function (plotId, factoryPlotId) {
+    const p = MAP_PLOTS_BASE.find(x => x.id === Number(plotId));
+    const owned = getOwnedPlotData(Number(plotId));
+    if (!p || !owned || owned.owner !== currentUser || !owned.building) return;
+    const nextFid = (factoryPlotId === null || factoryPlotId === undefined || factoryPlotId === "" || factoryPlotId === "city")
+        ? null
+        : Number(factoryPlotId);
+
+    const updates = { autoSupplierPlotId: nextFid };
+    // Якщо обрано конкретний завод, а автозакупівля була вимкнена — автоматично вмикаємо режим Авто-опт (+25 од.)
+    const curSup = getPlotSupplyState(p, owned);
+    if (nextFid !== null && !curSup.autoRestock) {
+        updates.autoRestockMode = "bulk25";
+        updates.autoRestock = true;
+    }
+
+    try {
+        await update(ref(db, `plots/${p.id}`), updates);
+        sfx.win();
+        if (nextFid !== null) {
+            const fp = MAP_PLOTS_BASE.find(x => x.id === nextFid);
+            const fo = getOwnedPlotData(nextFid);
+            setGameStatus(`🤝 Автозакупівлю «${p.name}» прив'язано до заводу «${fp ? fp.name : "#" + nextFid}» (${fo?.owner || "Промзона"}, знижка -28%)!`);
+        } else {
+            setGameStatus(`🏛️ Автозакупівлю «${p.name}» переведено на Міський опт.`);
+        }
+    } catch (e) {
+        showDialog("Помилка", e.message, "⚠️");
+    }
 };
 
 window.togglePlotAutoRestock = async function (plotId) {
@@ -4669,6 +4793,32 @@ function renderOwnerBusinessesHub() {
                         </div>
                     </div>
 
+                    ${(() => {
+                        const subs = getAutoSupplySubscribersForFactory(plot.id);
+                        const subsRows = subs.length
+                            ? subs.map(s => `
+                                <div class="b2b-contract-row">
+                                    <div>
+                                        <b>${s.bld ? s.bld.icon + " " + escapeHtml(s.bld.name) : escapeHtml(s.plot.name)}</b> — ${escapeHtml(s.plot.name)}
+                                        <span style="color:#555">(власник: <b>${escapeHtml(s.owned.owner)}</b>)</span>
+                                    </div>
+                                    <div style="font-family:'Courier New',monospace;font-size:11px">
+                                        <span style="color:#006400;font-weight:bold">${s.sup.autoRestockMode === "bulk25" ? "📦 Авто-опт (+25)" : "🔄 Авто (з коліс)"}</span>
+                                        • Склад: <b>${s.sup.stock}/${s.sup.maxStock}</b>
+                                    </div>
+                                </div>
+                            `).join("")
+                            : `<div class="muted" style="padding:5px;background:#fff;border:1px dashed #808080">Поки жодне підприємство не підключило ваш завод на автозакупівлю. Власники ${bld.targetZone === "residential" ? "🏡 Житлових" : "🏪 Комерційних"} зон можуть обрати вас у себе у вкладці «📦 Склад»!</div>`;
+                        return `
+                            <div class="b2b-contracts-box">
+                                <div style="font-weight:bold;color:#0b5e28;font-size:12px">
+                                    🤝 Хто поставив ваш завод на автозакупівлю (${subs.length}):
+                                </div>
+                                ${subsRows}
+                            </div>
+                        `;
+                    })()}
+
                     <div class="supply-box" style="margin:0">
                         <div class="supply-top-row">
                             <span style="font-size:12px"><b>${sup.supplyLabel}: ${sup.stock} / ${sup.maxStock} од.</b></span>
@@ -4701,15 +4851,20 @@ function renderOwnerBusinessesHub() {
                         const buyFull = Math.min(sup.fullUnits, avail);
                         const cost25 = Math.max(1, buy25 * sup.b2bUnitCost);
                         const costFull = Math.max(1, buyFull * sup.b2bUnitCost);
+                        const isSelectedAuto = sup.autoSupplierPlotId === s.plot.id;
                         return `
-                            <div class="b2b-factory-row">
+                            <div class="b2b-factory-row${isSelectedAuto ? " selected-supplier" : ""}">
                                 <div>
-                                    <div style="font-weight:bold;color:#000080">${s.bld.icon} ${escapeHtml(s.bld.name)} — ${escapeHtml(s.plot.name)}</div>
+                                    <div style="font-weight:bold;color:#000080">${s.bld.icon} ${escapeHtml(s.bld.name)} — ${escapeHtml(s.plot.name)} ${isSelectedAuto ? '<span class="branch-pill heavy">✓ ОБРАНО ДЛЯ АВТОЗАКУПІВЛІ</span>' : ""}</div>
                                     <div style="color:#444">Власник: <b>${escapeHtml(s.owned.owner)}</b> • Продукція: <b>${escapeHtml(s.bld.productOutput || "Товари і матеріали")}</b> • У наявності: <b style="color:${avail > 0 ? "#006400" : "#900000"}">${avail} од.</b></div>
                                 </div>
                                 <div style="display:flex;gap:5px;flex-wrap:wrap">
-                                    <button class="btn default" ${(avail <= 0 || sup.bulk25Units <= 0) ? "disabled" : ""} onclick="buySuppliesFromFactory(${plot.id}, ${s.plot.id}, 'bulk25')" style="min-height:26px;min-width:auto;padding:3px 8px;font-size:11px">
-                                        🤝 +${buy25 > 0 ? buy25 : 0} од. (-28%: ${buy25 > 0 ? formatNumberFull(cost25) : 0} 💰)
+                                    ${isSelectedAuto
+                                        ? `<button class="btn danger" onclick="setPlotAutoSupplier(${plot.id}, null)" style="min-height:26px;min-width:auto;padding:3px 8px;font-size:11px">✕ Відв'язати авто</button>`
+                                        : `<button class="btn default" onclick="setPlotAutoSupplier(${plot.id}, ${s.plot.id})" style="min-height:26px;min-width:auto;padding:3px 8px;font-size:11px">📌 Автозакупівля звідси (-28%)</button>`
+                                    }
+                                    <button class="btn" ${(avail <= 0 || sup.bulk25Units <= 0) ? "disabled" : ""} onclick="buySuppliesFromFactory(${plot.id}, ${s.plot.id}, 'bulk25')" style="min-height:26px;min-width:auto;padding:3px 8px;font-size:11px">
+                                        🤝 +${buy25 > 0 ? buy25 : 0} од. (${buy25 > 0 ? formatNumberFull(cost25) : 0} 💰)
                                     </button>
                                     <button class="btn success" ${(avail <= 0 || sup.fullUnits <= 0) ? "disabled" : ""} onclick="buySuppliesFromFactory(${plot.id}, ${s.plot.id}, 'full')" style="min-height:26px;min-width:auto;padding:3px 8px;font-size:11px">
                                         🚚 Макс. +${buyFull > 0 ? buyFull : 0} од. (${buyFull > 0 ? formatNumberFull(costFull) : 0} 💰)
@@ -4731,6 +4886,16 @@ function renderOwnerBusinessesHub() {
                             </select>
                         </div>
                         <div class="supply-bar-wrap" style="height:16px"><div class="supply-bar-fill" style="width:${pct}%"></div></div>
+                        <div style="font-size:11px;color:#003366">
+                            ${(() => {
+                                if (sup.autoSupplierPlotId !== null) {
+                                    const fp = MAP_PLOTS_BASE.find(x => x.id === sup.autoSupplierPlotId);
+                                    const fo = getOwnedPlotData(sup.autoSupplierPlotId);
+                                    return `📌 <b>Точка автозакупівлі:</b> <b>${fp ? escapeHtml(fp.name) : "#" + sup.autoSupplierPlotId}</b> (${escapeHtml(fo?.owner || "Промзона")}, -28% вигоди!)`;
+                                }
+                                return `🏛️ <b>Точка автозакупівлі:</b> Міський опт (оберіть конкретний завод нижче для знижки -28%!)`;
+                            })()}
+                        </div>
                     </div>
 
                     <div class="b2b-market-box">
@@ -4917,7 +5082,7 @@ function renderOwnerBusinessesHub() {
     }).join("");
 }
 
-// ===== ВКЛАДКА «🏛️ ПОЛІТИКА»: ВИБОРИ МЕРА, МІСЬКА КАЗНА, ПОДАТКИ, ІМПІЧМЕНТ І ПЕРЕЗОНУВАННЯ (v6.2.1) =====
+// ===== ВКЛАДКА «🏛️ ПОЛІТИКА»: ВИБОРИ МЕРА, МІСЬКА КАЗНА, ПОДАТКИ, ІМПІЧМЕНТ І ПЕРЕЗОНУВАННЯ (v6.3.0) =====
 window.switchPoliticsSubtab = function (sub) {
     activePoliticsSubtab = sub;
     ["gov", "elections", "mayor", "ledger"].forEach(k => {
@@ -5761,8 +5926,25 @@ function renderShiftLiveWorkersBoard() {
         let statusPill = "";
         let isWorkingNow = false;
         if (isBot) {
-            const remBotSec = Math.max(1, Math.ceil((BOT_ORDER_INTERVAL_MS - (now - lastWork)) / 1000));
-            statusPill = `<span class="live-status-pill bot">🤖 Авто-зміна ЦЗ: замовлення через ${remBotSec}с</span>`;
+            const supLive = getPlotSupplyState(p, owned);
+            const treasuryNow = Math.max(0, Number(owned.treasury) || 0);
+            const minBotW = getBotMinWage(bld);
+            const activeBotWage = Math.max(minBotW, Number(wData?.personalWage) || minBotW);
+            const rawRemSec = Math.ceil((BOT_ORDER_INTERVAL_MS - (now - lastWork)) / 1000);
+
+            if (cs.current <= 0) {
+                statusPill = `<span class="live-status-pill" style="background:#fff3cd;border-color:#b85d00;color:#7a3d00">⏸️ Бот чекає клієнтів / слоти (черга 0)</span>`;
+            } else if (supLive.stock <= 0 && !supLive.autoRestock) {
+                statusPill = `<span class="live-status-pill" style="background:#ffe6e6;border-color:#a00000;color:#800000">⚠️ Бот стоїть: 0 на складі (автозакупівля вимкнена!)</span>`;
+            } else if (p.zone === "industrial" && treasuryNow < activeBotWage + (supLive.stock > 0 ? 0 : supLive.unitCost)) {
+                statusPill = `<span class="live-status-pill" style="background:#ffe6e6;border-color:#a00000;color:#800000">⚠️ Бот стоїть: у Касі заводу ${formatNumberFull(treasuryNow)} 💰 (треба ≥ ${formatNumberFull(activeBotWage)} 💰 на ЗП!)</span>`;
+            } else if (p.zone !== "industrial" && treasuryNow + (supLive.stock > 0 ? (wFin.grossCheck - wFin.taxAmount) : wFin.afterTaxRevenue) < activeBotWage) {
+                statusPill = `<span class="live-status-pill" style="background:#ffe6e6;border-color:#a00000;color:#800000">⚠️ Бот стоїть: у Касі не вистачає на ЗП (${activeBotWage} 💰)!</span>`;
+            } else if (rawRemSec <= 0) {
+                statusPill = `<span class="live-status-pill working">⚙️ Бот виконує замовлення прямо зараз...</span>`;
+            } else {
+                statusPill = `<span class="live-status-pill bot">🤖 Авто-зміна ЦЗ: замовлення через ${rawRemSec}с</span>`;
+            }
         } else if (elapsedSec < 25) {
             isWorkingNow = true;
             const stepText = liveStep > 0 ? `Виконує крок ${liveStep}/5` : `Щойно закрив замовлення!`;
