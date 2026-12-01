@@ -1,8 +1,8 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js";
 import { getDatabase, ref, set, get, child, update, onValue, runTransaction, push } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-database.js";
-import { MiniGameManager, sfx } from "./minigames.js?v=6.0.2";
+import { MiniGameManager, sfx } from "./minigames.js?v=6.1.0";
 
-const APP_VERSION = "6.0.2";
+const APP_VERSION = "6.1.0";
 const SAVE_INTERVAL_MS = 5000;
 const HEARTBEAT_MS = 30000;
 const ONLINE_THRESHOLD_MS = 5 * 60 * 1000;
@@ -395,7 +395,7 @@ const DEFAULT_CITY_TAX_POLICY = {
     updatedBy: "Міська рада Ковеля"
 };
 
-// ===== СИСТЕМА МІСЬКОЇ РАДИ, ВИБОРІВ МЕРА ТА МІСЬКОЇ КАЗНИ (v6.0.2) =====
+// ===== СИСТЕМА МІСЬКОЇ РАДИ, ВИБОРІВ МЕРА ТА МІСЬКОЇ КАЗНИ (v6.1.0) =====
 const ELECTION_DURATION_MS = 24 * 60 * 60 * 1000;      // 24 години на подачу заявок і голосування
 const MAYOR_TERM_MS = 14 * 24 * 60 * 60 * 1000;        // 14 днів (2 тижні) каденція мера
 const MAYOR_MIN_CAPITAL = 25000;                       // Мінімальний капітал (гаманець + депозит) для балотування
@@ -961,6 +961,7 @@ let authMode = "login";
 let activeBankTab = "deposit";
 let activeWorkSubtab = "shift";
 let activeBizCompartment = {};
+let selectedBizPlotId = null;
 let activeCourseCategory = "it";
 let activeMailSubtab = "inbox";
 let activeHistoryContact = "";
@@ -1164,14 +1165,17 @@ window.openMyBizCashboxQuick = function () {
     switchWorkSubtab("mybiz");
 };
 
+window.selectMyBusiness = function (plotId) {
+    sfx.click();
+    selectedBizPlotId = (plotId === null || plotId === undefined) ? null : Number(plotId);
+    renderOwnerBusinessesHub();
+};
+
 window.openBusinessInHub = function (plotId, compartment = "overview") {
+    selectedBizPlotId = Number(plotId);
     activeBizCompartment[plotId] = compartment;
     switchPage("work");
     switchWorkSubtab("mybiz");
-    setTimeout(() => {
-        const el = document.getElementById("biz_card_" + plotId);
-        if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
-    }, 60);
 };
 
 window.switchWorkSubtab = function (sub) {
@@ -1564,6 +1568,11 @@ window.executeAdminGlobalWipe = async function () {
             deposit: { amount: 0, lastInterestAt: Date.now(), totalEarned: 0 }
         };
 
+        try {
+            await set(ref(db, "users/admin/clicker/cityGov"), createDefaultCityGov());
+            await set(ref(db, "users/admin/clicker/cityPolicy"), DEFAULT_CITY_TAX_POLICY);
+        } catch (eGov) {}
+        selectedBizPlotId = null;
         closeAdminWipeModal();
         closeMapInfo();
         sfx.win();
@@ -3073,7 +3082,7 @@ async function doPrivateOrderStepWork(plotId) {
             if (p.zone === "industrial") {
                 // У Промзоні на зміні гроші з повітря НЕ генеруються: завод платить ЗП і сировину з Каси, а заробляє при продажі готової продукції!
                 const autoSupply = usedFromStock ? 0 : txFin.unitSupplyCost;
-                const maxFin = getFinishedGoodsMaxCapacity(owned.building);
+                const maxFin = getFinishedGoodsMaxCapacity(cur.building);
                 const curFin = cur.finishedStock !== undefined ? Math.max(0, Math.floor(Number(cur.finishedStock) || 0)) : 24;
                 const prodUnits = txFin.producedWholeUnits || 2;
                 const canStore = Math.min(Math.max(0, maxFin - curFin), prodUnits);
@@ -4104,9 +4113,21 @@ function startCreditTimer() {
         if (currentPage === "work" && activeWorkSubtab === "shift") {
             renderShiftLiveWorkersBoard();
         }
-        if (waveSec === 120) {
+        const activeTag = document.activeElement ? document.activeElement.tagName : "";
+        const isTypingInput = activeTag === "INPUT" || activeTag === "TEXTAREA" || activeTag === "SELECT";
+        if (waveSec === 120 && !isTypingInput) {
             if (currentPage === "work") { renderTask(); renderOwnerBusinessesHub(); }
             if (selectedPlotId !== null) showMapInfo(selectedPlotId);
+        }
+        if (currentPage === "politics" && !isTypingInput) {
+            const pSub = $("politics-header-sub");
+            if (pSub) {
+                if (cityGov.phase === "active" && cityGov.mayor) {
+                    pSub.textContent = `Чинний Мер Ковеля: ${cityGov.mayor} • До кінця каденції: ${formatDuration(Math.max(0, cityGov.termEndAt - Date.now()))}`;
+                } else if (cityGov.phase === "election" && cityGov.election) {
+                    pSub.textContent = `🗳️ ТРИВАЮТЬ ВИБОРИ МЕРА! Залишилось: ${formatDuration(Math.max(0, cityGov.election.endsAt - Date.now()))}`;
+                }
+            }
         }
         if (currentPage === "bank") renderBank();
         if ($("bohdan-overlay")?.classList.contains("active")) renderBohdanWeldingSchool();
@@ -4392,11 +4413,81 @@ function renderOwnerBusinessesHub() {
     }
 
     if (!myOwnedPlots.length) {
+        selectedBizPlotId = null;
         hubEl.innerHTML = `<div class="muted" style="padding:14px;text-align:center">У вас поки немає куплених ділянок чи підприємств.<br>Перейдіть у вкладку <b>«🗺️ Мапа»</b>, купіть ділянку та збудуйте підприємство!</div>`;
         return;
     }
 
-    hubEl.innerHTML = myOwnedPlots.map(({ plot, owned, bld }) => {
+    // Якщо обрана ділянка більше не належить гравцю — повертаємось до списку
+    if (selectedBizPlotId !== null && !myOwnedPlots.some(x => x.plot.id === selectedBizPlotId)) {
+        selectedBizPlotId = null;
+    }
+
+    // Якщо в гравця лише 1 бізнес — одразу відкриваємо його; якщо 2+ і жоден не обрано — показуємо чистий список для вибору!
+    if (myOwnedPlots.length > 1 && selectedBizPlotId === null) {
+        const tilesHtml = myOwnedPlots.map(({ plot, owned, bld, wCount }) => {
+            const zInfo = ZONE_INFO[plot.zone] || ZONE_INFO.residential;
+            if (!bld) {
+                const calc = calcPlotHourlyTaxAndNet(plot, owned);
+                return `
+                    <div class="mybiz-tile empty-land" onclick="selectMyBusiness(${plot.id})">
+                        <div class="mybiz-tile-head">
+                            <span>⚠️ ${escapeHtml(plot.name)}</span>
+                            <span style="font-size:10px;color:#900000">${escapeHtml(zInfo.shortName)}</span>
+                        </div>
+                        <div style="font-size:11px;color:#800000">Незабудована земля • Податок: <b>-${formatNumberFull(calc.landTax)} 💰/год</b></div>
+                        <button class="btn default" style="width:100%;min-height:26px;font-size:11px">🏗️ Відкрити ділянку ➔</button>
+                    </div>
+                `;
+            }
+            const treasury = Math.max(0, Number(owned.treasury) || 0);
+            const sup = getPlotSupplyState(plot, owned);
+            const cs = getPlotClientsState(plot, owned);
+            return `
+                <div class="mybiz-tile" onclick="selectMyBusiness(${plot.id})">
+                    <div>
+                        <div class="mybiz-tile-head">
+                            <span>${bld.icon} ${escapeHtml(bld.name)}</span>
+                        </div>
+                        <div style="font-size:10px;color:#444;margin-top:2px">📍 ${escapeHtml(plot.name)} • ${escapeHtml(zInfo.shortName)}</div>
+                    </div>
+                    <div class="mybiz-tile-stats">
+                        <span>🏦 Каса: <b style="color:#006400">${formatNumberFull(treasury)} 💰</b></span>
+                        <span>👷 Штат: <b>${wCount} роб.</b></span>
+                        <span>👥 Черга: <b>${cs.current}/${cs.max}</b></span>
+                        <span>📦 Склад: <b>${sup.stock}/${sup.maxStock}</b></span>
+                    </div>
+                    <button class="btn default" style="width:100%;min-height:28px;font-size:11px;font-weight:bold">📂 Зайти в керування бізнесом ➔</button>
+                </div>
+            `;
+        }).join("");
+
+        hubEl.innerHTML = `
+            <div style="font-size:12px;font-weight:bold;color:#000080;margin:6px 0 4px 0">
+                📂 Оберіть підприємство, в яке хочете зайти (${myOwnedPlots.length}):
+            </div>
+            <div class="mybiz-selector-grid">${tilesHtml}</div>
+        `;
+        return;
+    }
+
+    const activeEntry = selectedBizPlotId !== null
+        ? myOwnedPlots.find(x => x.plot.id === selectedBizPlotId)
+        : myOwnedPlots[0];
+    const plotsToRender = activeEntry ? [activeEntry] : [myOwnedPlots[0]];
+
+    const navBarHtml = myOwnedPlots.length > 1 ? `
+        <div class="mybiz-nav-bar">
+            <button class="btn default" onclick="selectMyBusiness(null)" style="min-height:26px;min-width:auto;padding:2px 9px;font-size:11px;font-weight:bold">⬅ Усі мої бізнеси (${myOwnedPlots.length})</button>
+            <div class="mybiz-quick-pills">
+                ${myOwnedPlots.map(({ plot, bld }) => `
+                    <button class="mybiz-qpill${plot.id === plotsToRender[0].plot.id ? " active" : ""}" onclick="selectMyBusiness(${plot.id})">${bld ? bld.icon : "⚠️"} ${escapeHtml(plot.name)}</button>
+                `).join("")}
+            </div>
+        </div>
+    ` : "";
+
+    hubEl.innerHTML = navBarHtml + plotsToRender.map(({ plot, owned, bld }) => {
       try {
         const calc = calcPlotHourlyTaxAndNet(plot, owned);
         const zInfo = ZONE_INFO[plot.zone] || ZONE_INFO.residential;
@@ -4766,7 +4857,7 @@ function renderOwnerBusinessesHub() {
     }).join("");
 }
 
-// ===== ВКЛАДКА «🏛️ ПОЛІТИКА»: ВИБОРИ МЕРА, МІСЬКА КАЗНА, ПОДАТКИ, ІМПІЧМЕНТ І ПЕРЕЗОНУВАННЯ (v6.0.2) =====
+// ===== ВКЛАДКА «🏛️ ПОЛІТИКА»: ВИБОРИ МЕРА, МІСЬКА КАЗНА, ПОДАТКИ, ІМПІЧМЕНТ І ПЕРЕЗОНУВАННЯ (v6.1.0) =====
 window.switchPoliticsSubtab = function (sub) {
     activePoliticsSubtab = sub;
     ["gov", "elections", "mayor", "ledger"].forEach(k => {
@@ -7067,7 +7158,7 @@ window.logout = async function () {
         credit: { amount: 0, takenAt: 0, dueAt: 0, overdue: false, lastPenaltyAt: 0 },
         deposit: { amount: 0, lastInterestAt: 0, totalEarned: 0 }
     };
-    sharedPlots = {}; selectedPlotId = null;
+    sharedPlots = {}; selectedPlotId = null; selectedBizPlotId = null;
     $("game-screen").classList.remove("active");
     $("auth-window").style.display = "flex";
     $("auth-username").value = $("auth-password").value = $("auth-password2").value = "";
