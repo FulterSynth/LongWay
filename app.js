@@ -1,6 +1,6 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js";
 import { getDatabase, ref, set, get, child, update, onValue, runTransaction, push } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-database.js";
-import { MiniGameManager, sfx } from "./minigames.js?v=9.0.0";
+import { MiniGameManager, sfx } from "./minigames.js?v=9.1.0";
 import {
     APP_VERSION, SAVE_INTERVAL_MS, HEARTBEAT_MS, ONLINE_THRESHOLD_MS, LEADERBOARD_LIMIT,
     HOUR_MS, DEPOSIT_RATE_PER_HOUR,
@@ -15,7 +15,7 @@ import {
     REZONE_PLOT_COST, IMPEACHMENT_VOTES_REQUIRED,
     COURSES, JOBS, ZONE_INFO, LEGACY_IND_BUILDINGS, DOBRE_MENU,
     KOVEL_CENTER, KOVEL_BOUNDS, MAP_BUILDINGS, MAP_PLOTS_BASE, firebaseConfig
-} from "./config.js?v=9.0.0";
+} from "./config.js?v=9.1.0";
 import {
     formatNumber, formatNumberFull, formatTimeAgo, formatDuration, escapeHtml,
     formatPlotCoords, getStageLabelsForZone, getBotMinWage, countPlotBots,
@@ -24,9 +24,9 @@ import {
     getCurrentWaveSecLeft, getWorkerZoneSkillBonusPct, geoDistMeters,
     getBuildingProximityBonus, getDensityBonus, getPlotNeighbors,
     countOwnedNeighbors, calcPlotPrice, getBohdanGlobalSchedule, createDefaultCityGov
-} from "./economy.js?v=9.0.0";
-import { renderSimpleBusinessCard } from "./business_ui.js?v=9.0.0";
-import { createComputerController } from "./computer_ui.js?v=9.0.0";
+} from "./economy.js?v=9.1.0";
+import { renderSimpleBusinessCard } from "./business_ui.js?v=9.1.0";
+import { createComputerController } from "./computer_ui.js?v=9.1.0";
 
 function getPlotSupplyState(plot, ownedData) {
     if (!plot || !ownedData || !ownedData.building) {
@@ -602,8 +602,10 @@ let gameState = {
     lastRentAt: 0,
     credit: { amount: 0, takenAt: 0, dueAt: 0, overdue: false, lastPenaltyAt: 0 },
     deposit: { amount: 0, lastInterestAt: 0, totalEarned: 0 },
-    pcInstalledApps: ["notepad"],
+    pcInstalledApps: ["notepad", "calc", "daw", "soundkovel"],
     pcTrashApps: [],
+    pcFiles: [],
+    pcTrashFiles: [],
     pcOwnedApps: ["notepad", "calc"],
     pcNotes: "",
     pcBestCps: 0
@@ -6567,8 +6569,76 @@ function updateOsTaskbarClock() {
 }
 setInterval(updateOsTaskbarClock, 15000);
 
+let sharedMusicTracks = [];
+let musicTracksListener = null;
+
+function subscribeMusicTracks() {
+    if (musicTracksListener) return;
+    musicTracksListener = onValue(ref(db, "musicTracks"), (snap) => {
+        const val = snap.val() || {};
+        sharedMusicTracks = Object.entries(val).map(([id, item]) => ({ id, ...item }));
+        if (currentPage === "computer" && typeof computerUI !== "undefined") computerUI.render();
+    });
+}
+
+window.toggleOsWindowMax = function () {
+    const shell = $("os-window-shell");
+    if (!shell) return;
+    shell.classList.toggle("maximized");
+    if (currentPage === "map" && leafletMap) {
+        setTimeout(() => leafletMap.invalidateSize(), 60);
+    }
+};
+
+function initOsWindowDrag() {
+    const handle = $("os-win-titlebar");
+    const shell = $("os-window-shell");
+    if (!handle || !shell || handle.dataset.dragBound) return;
+    handle.dataset.dragBound = "1";
+    let dragging = false, startX = 0, startY = 0, origLeft = 0, origTop = 0;
+
+    handle.addEventListener("pointerdown", (e) => {
+        if (e.target && e.target.closest && e.target.closest("button")) return;
+        if (shell.classList.contains("maximized")) return;
+        dragging = true;
+        const rect = shell.getBoundingClientRect();
+        startX = e.clientX;
+        startY = e.clientY;
+        origLeft = rect.left;
+        origTop = rect.top;
+        if (handle.setPointerCapture) {
+            try { handle.setPointerCapture(e.pointerId); } catch (_) {}
+        }
+    });
+    handle.addEventListener("pointermove", (e) => {
+        if (!dragging) return;
+        const nx = Math.max(0, Math.min(window.innerWidth - 120, origLeft + (e.clientX - startX)));
+        const ny = Math.max(36, Math.min(window.innerHeight - 80, origTop + (e.clientY - startY)));
+        shell.style.left = nx + "px";
+        shell.style.top = ny + "px";
+    });
+    const endDrag = () => { dragging = false; };
+    handle.addEventListener("pointerup", endDrag);
+    handle.addEventListener("pointercancel", endDrag);
+}
+
 const computerUI = createComputerController({
     getGameState: () => gameState,
+    getCurrentUser: () => currentUser,
+    getPublishedTracks: () => sharedMusicTracks,
+    publishMusicTrack: async ({ title, author, pattern }) => {
+        await push(ref(db, "musicTracks"), {
+            title,
+            author,
+            pattern,
+            likes: 0,
+            createdAt: Date.now()
+        });
+    },
+    likeMusicTrack: async (trackId) => {
+        if (!trackId || trackId.startsWith("starter_")) return;
+        await runTransaction(ref(db, `musicTracks/${trackId}/likes`), (cur) => (Number(cur) || 0) + 1);
+    },
     saveGame: () => saveGame(),
     openComputerPage: () => window.switchPage("computer"),
     closeToDesktop: () => window.closeOsWindow(),

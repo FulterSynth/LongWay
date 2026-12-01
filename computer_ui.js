@@ -1,5 +1,17 @@
-// ===== COMPUTER_UI.JS — Робочий стіл Win98 OS: Корзина, AppShop (Блокнот + Калькулятор) (v9.0.0) =====
-import { escapeHtml } from "./economy.js?v=9.0.0";
+// ===== COMPUTER_UI.JS — Робочий стіл Win98 OS: Файли («Зберегти як»), Корзина, AppShop, Paint 98, KovelDAW 98 та SoundKovel (v9.1.0) =====
+import { escapeHtml } from "./economy.js?v=9.1.0";
+import {
+    DAW_STEPS,
+    DAW_ROWS,
+    createDefaultPattern,
+    STARTER_MUSIC_TRACKS,
+    startPatternPlayback,
+    stopPlayback,
+    isPlayingId,
+    getActivePlayStep,
+    renderPatternToWavBytes,
+    downloadBlobFile
+} from "./daw_music.js?v=9.1.0";
 
 export const PC_APPS_CATALOG = [
     {
@@ -7,8 +19,8 @@ export const PC_APPS_CATALOG = [
         name: "Блокнот 98",
         icon: "📝",
         price: 0,
-        category: "Утиліта",
-        desc: "Особисті нотатки гравця (зберігаються у вашому акаунті)."
+        category: "Текст",
+        desc: "Текстовий редактор із функцією «Зберегти як...» (.txt) на робочий стіл або на ПК."
     },
     {
         id: "calc",
@@ -17,32 +29,75 @@ export const PC_APPS_CATALOG = [
         price: 0,
         category: "Утиліта",
         desc: "Класичний калькулятор Windows 98 для розрахунку маржі й податків."
+    },
+    {
+        id: "paint",
+        name: "Paint 98",
+        icon: "🎨",
+        price: 0,
+        category: "Графіка",
+        desc: "Малюйте картинки та зберігайте їх «Зберегти як...» (.png) на робочий стіл або ПК."
+    },
+    {
+        id: "daw",
+        name: "KovelDAW 98",
+        icon: "🎹",
+        price: 0,
+        category: "Музика (DAW)",
+        desc: "Локальна DAW-студія: створюйте власні біти/треки, зберігайте як .wav та випускайте в SoundKovel!"
+    },
+    {
+        id: "soundkovel",
+        name: "SoundKovel",
+        icon: "🎧",
+        price: 0,
+        category: "Музика",
+        desc: "Майданчик, де гравці публікують свої треки — слухайте, лайкайте й скачуйте аудіо на робочий стіл!"
     }
 ];
 
 const VALID_APP_IDS = new Set(PC_APPS_CATALOG.map(a => a.id));
 
-let activeWindowId = null; // null | "recycle" | "appshop" | "notepad" | "calc"
+let activeWindowId = null; // null | "recycle" | "appshop" | "notepad" | "calc" | "paint" | "daw" | "soundkovel" | "file:<id>"
+let notepadCurrentText = "";
+let notepadCurrentName = "нотатка.txt";
+
 let calcDisplay = "0";
 let calcAcc = null;
 let calcOp = null;
 let calcFresh = true;
 
+let dawPattern = createDefaultPattern();
+let dawTrackTitle = "Мій трек 98";
+
+let paintColor = "#000080";
+let paintSize = 4;
+let paintDrawing = false;
+
 function ensurePcState(gameState) {
-    if (!Array.isArray(gameState.pcInstalledApps)) gameState.pcInstalledApps = ["notepad"];
+    if (!Array.isArray(gameState.pcInstalledApps)) gameState.pcInstalledApps = ["notepad", "calc", "daw", "soundkovel"];
     if (!Array.isArray(gameState.pcTrashApps)) gameState.pcTrashApps = [];
-    if (!Array.isArray(gameState.pcOwnedApps)) gameState.pcOwnedApps = ["notepad", "calc"];
+    if (!Array.isArray(gameState.pcFiles)) gameState.pcFiles = [];
+    if (!Array.isArray(gameState.pcTrashFiles)) gameState.pcTrashFiles = [];
     if (typeof gameState.pcNotes !== "string") gameState.pcNotes = "";
 
-    // Очищаємо застарілі ID програм, яких більше немає в AppShop
     gameState.pcInstalledApps = gameState.pcInstalledApps.filter(id => VALID_APP_IDS.has(id));
     gameState.pcTrashApps = gameState.pcTrashApps.filter(id => VALID_APP_IDS.has(id));
-    gameState.pcOwnedApps = Array.from(new Set([...gameState.pcOwnedApps.filter(id => VALID_APP_IDS.has(id)), "notepad", "calc"]));
+}
+
+function getFileIcon(type) {
+    if (type === "img") return "🖼️";
+    if (type === "audio") return "🎵";
+    return "📄";
 }
 
 export function createComputerController(deps) {
     const {
         getGameState,
+        getCurrentUser,
+        getPublishedTracks,
+        publishMusicTrack,
+        likeMusicTrack,
         saveGame,
         openComputerPage,
         closeToDesktop,
@@ -50,6 +105,29 @@ export function createComputerController(deps) {
         sfx,
         showToast
     } = deps;
+
+    function getAllTracks() {
+        const remote = getPublishedTracks ? getPublishedTracks() : [];
+        const map = new Map();
+        STARTER_MUSIC_TRACKS.forEach(t => map.set(t.id, t));
+        remote.forEach(t => { if (t && t.id) map.set(t.id, t); });
+        return Array.from(map.values()).sort((a, b) => (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0));
+    }
+
+    function saveFileToDesktop(name, type, content) {
+        const gs = getGameState();
+        ensurePcState(gs);
+        const cleanName = String(name || "file").trim().slice(0, 40) || "file";
+        const fileObj = {
+            id: "f_" + Date.now() + "_" + Math.floor(Math.random() * 1000),
+            name: cleanName,
+            type,
+            content,
+            createdAt: Date.now()
+        };
+        gs.pcFiles.push(fileObj);
+        return fileObj;
+    }
 
     function renderDesktopIcons() {
         const host = document.getElementById("os-desktop-pc-icons");
@@ -60,16 +138,27 @@ export function createComputerController(deps) {
         const installed = gs.pcInstalledApps
             .map(id => PC_APPS_CATALOG.find(a => a.id === id))
             .filter(Boolean);
-        const trashedCount = gs.pcTrashApps.length;
+        const trashedCount = gs.pcTrashApps.length + gs.pcTrashFiles.length;
 
         const installedHtml = installed.map(app => `
             <div class="pc-icon" draggable="true"
-                 ondragstart="pcDragApp(event, '${app.id}')"
+                 ondragstart="pcDragItem(event, 'app:${app.id}')"
                  onclick="pcOpenWindow('${app.id}')"
                  title="Відкрити «${escapeHtml(app.name)}» (або перетягніть у Корзину)">
                 <button class="pc-icon-del" onclick="event.stopPropagation(); pcMoveToTrash('${app.id}')" title="Видалити в Корзину">×</button>
                 <div class="pc-icon-glyph">${app.icon}</div>
                 <div class="pc-icon-label">${escapeHtml(app.name)}</div>
+            </div>
+        `).join("");
+
+        const filesHtml = gs.pcFiles.map(f => `
+            <div class="pc-icon" draggable="true"
+                 ondragstart="pcDragItem(event, 'file:${f.id}')"
+                 onclick="pcOpenFile('${f.id}')"
+                 title="Файл «${escapeHtml(f.name)}» — натисніть, щоб відкрити">
+                <button class="pc-icon-del" onclick="event.stopPropagation(); pcMoveFileToTrash('${f.id}')" title="Видалити файл у Корзину">×</button>
+                <div class="pc-icon-glyph">${getFileIcon(f.type)}</div>
+                <div class="pc-icon-label">${escapeHtml(f.name)}</div>
             </div>
         `).join("");
 
@@ -83,12 +172,53 @@ export function createComputerController(deps) {
                  ondragleave="pcLeaveDrop(event)"
                  ondrop="pcDropToTrash(event)"
                  onclick="pcOpenWindow('recycle')"
-                 title="Корзина — перетягніть сюди програму або натисніть, щоб відкрити">
+                 title="Корзина — перетягніть сюди програму або файл">
                 <div class="pc-icon-glyph">${trashedCount > 0 ? "🗑️" : "🧺"}</div>
                 <div class="pc-icon-label">Корзина${trashedCount > 0 ? ` (${trashedCount})` : ""}</div>
             </div>
             ${installedHtml}
+            ${filesHtml}
         `;
+    }
+
+    function bindPaintCanvas() {
+        const canvas = document.getElementById("pc-paint-canvas");
+        if (!canvas || canvas.dataset.bound) return;
+        canvas.dataset.bound = "1";
+        const ctx = canvas.getContext("2d");
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+        const getPos = (e) => {
+            const rect = canvas.getBoundingClientRect();
+            const pt = e.touches ? e.touches[0] : e;
+            return {
+                x: (pt.clientX - rect.left) * (canvas.width / rect.width),
+                y: (pt.clientY - rect.top) * (canvas.height / rect.height)
+            };
+        };
+        const start = (e) => {
+            e.preventDefault();
+            paintDrawing = true;
+            const p = getPos(e);
+            ctx.beginPath();
+            ctx.moveTo(p.x, p.y);
+        };
+        const move = (e) => {
+            if (!paintDrawing) return;
+            e.preventDefault();
+            const p = getPos(e);
+            ctx.strokeStyle = paintColor;
+            ctx.lineWidth = paintSize;
+            ctx.lineCap = "round";
+            ctx.lineTo(p.x, p.y);
+            ctx.stroke();
+        };
+        const stop = () => { paintDrawing = false; };
+        canvas.addEventListener("pointerdown", start);
+        canvas.addEventListener("pointermove", move);
+        canvas.addEventListener("pointerup", stop);
+        canvas.addEventListener("pointerleave", stop);
     }
 
     function render() {
@@ -98,36 +228,45 @@ export function createComputerController(deps) {
         const gs = getGameState();
         ensurePcState(gs);
 
-        const trashed = gs.pcTrashApps
+        const trashedApps = gs.pcTrashApps
             .map(id => PC_APPS_CATALOG.find(a => a.id === id))
             .filter(Boolean);
+        const trashedFiles = gs.pcTrashFiles || [];
 
         if (activeWindowId === "recycle") {
             if (setWindowTitle) setWindowTitle("🗑️", "Корзина");
-            const itemsHtml = trashed.length
-                ? trashed.map(app => `
-                    <div class="pc-list-row">
-                        <div style="display:flex;align-items:center;gap:8px">
-                            <span style="font-size:20px">${app.icon}</span>
-                            <div>
-                                <div style="font-weight:bold;color:#000">${escapeHtml(app.name)}</div>
-                                <div style="font-size:10px;color:#555">${escapeHtml(app.category)}</div>
-                            </div>
-                        </div>
-                        <div style="display:flex;gap:4px;flex-wrap:wrap">
-                            <button class="btn default" onclick="pcRestoreFromTrash('${app.id}')" style="min-height:24px;min-width:auto;padding:2px 8px;font-size:11px">↩️ Відновити</button>
-                            <button class="btn danger" onclick="pcDeletePermanently('${app.id}')" style="min-height:24px;min-width:auto;padding:2px 8px;font-size:11px">🔥 Видалити</button>
-                        </div>
+            const totalTrash = trashedApps.length + trashedFiles.length;
+            const appsRows = trashedApps.map(app => `
+                <div class="pc-list-row">
+                    <div style="display:flex;align-items:center;gap:8px">
+                        <span style="font-size:20px">${app.icon}</span>
+                        <div><b>${escapeHtml(app.name)}</b> <span style="font-size:10px;color:#555">(Програма)</span></div>
                     </div>
-                `).join("")
-                : `<div class="muted" style="padding:20px;text-align:center">🧺 Корзина порожня.<br>Щоб видалити програму з робочого столу, натисніть <b>×</b> на її іконці або перетягніть її на Корзину.</div>`;
+                    <div style="display:flex;gap:4px">
+                        <button class="btn default" onclick="pcRestoreFromTrash('${app.id}')" style="min-height:24px;min-width:auto;padding:2px 8px;font-size:11px">↩️ Відновити</button>
+                        <button class="btn danger" onclick="pcDeletePermanently('${app.id}')" style="min-height:24px;min-width:auto;padding:2px 8px;font-size:11px">🔥 Видалити</button>
+                    </div>
+                </div>
+            `).join("");
+            const fileRows = trashedFiles.map(f => `
+                <div class="pc-list-row">
+                    <div style="display:flex;align-items:center;gap:8px">
+                        <span style="font-size:20px">${getFileIcon(f.type)}</span>
+                        <div><b>${escapeHtml(f.name)}</b> <span style="font-size:10px;color:#555">(Файл)</span></div>
+                    </div>
+                    <div style="display:flex;gap:4px">
+                        <button class="btn default" onclick="pcRestoreFileFromTrash('${f.id}')" style="min-height:24px;min-width:auto;padding:2px 8px;font-size:11px">↩️ Відновити</button>
+                        <button class="btn danger" onclick="pcDeleteFilePermanently('${f.id}')" style="min-height:24px;min-width:auto;padding:2px 8px;font-size:11px">🔥 Видалити</button>
+                    </div>
+                </div>
+            `).join("");
 
             root.innerHTML = `
                 <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:6px">
-                    <span style="font-size:11px;color:#333">Програм у корзині: <b>${trashed.length}</b></span>
-                    <button class="btn danger" ${trashed.length === 0 ? "disabled" : ""} onclick="pcEmptyTrash()" style="min-height:26px;min-width:auto;padding:2px 10px;font-size:11px">🗑️ Очистити корзину</button>
+                    <span style="font-size:11px;color:#333">Об'єктів у корзині: <b>${totalTrash}</b></span>
+                    <button class="btn danger" ${totalTrash === 0 ? "disabled" : ""} onclick="pcEmptyTrash()" style="min-height:26px;min-width:auto;padding:2px 10px;font-size:11px">🗑️ Очистити корзину</button>
                 </div>
-                <div class="pc-list-box">${itemsHtml}</div>
+                <div class="pc-list-box">${totalTrash > 0 ? (appsRows + fileRows) : `<div class="muted" style="padding:20px;text-align:center">🧺 Корзина порожня.<br>Перетягніть будь-яку програму або файл на Корзину чи натисніть <b>×</b>.</div>`}</div>
             `;
             return;
         }
@@ -144,7 +283,7 @@ export function createComputerController(deps) {
                         <button class="btn" onclick="pcMoveToTrash('${app.id}')" style="min-height:26px;min-width:auto;padding:2px 8px;font-size:11px">🗑️ У корзину</button>
                     `;
                 } else if (isInTrash) {
-                    actionBtn = `<button class="btn default" onclick="pcRestoreFromTrash('${app.id}')" style="min-height:26px;min-width:auto;padding:2px 10px;font-size:11px">↩️ Відновити з корзини</button>`;
+                    actionBtn = `<button class="btn default" onclick="pcRestoreFromTrash('${app.id}')" style="min-height:26px;min-width:auto;padding:2px 10px;font-size:11px">↩️ Відновити</button>`;
                 } else {
                     actionBtn = `<button class="btn default" onclick="pcInstallApp('${app.id}')" style="min-height:26px;min-width:auto;padding:2px 10px;font-size:11px;font-weight:bold">⬇️ Встановити</button>`;
                 }
@@ -164,19 +303,23 @@ export function createComputerController(deps) {
             }).join("");
 
             root.innerHTML = `
-                <div style="font-size:11px;color:#333;margin-bottom:8px">Встановлюйте програми на робочий стіл вашого комп'ютера. Непотрібні програми можна видалити в Корзину.</div>
+                <div style="font-size:11px;color:#333;margin-bottom:8px">Обирайте програми для вашого робочого столу (текст, калькулятор, малювання, створення музики DAW та SoundKovel):</div>
                 <div class="pc-shop-grid">${cardsHtml}</div>
             `;
             return;
         }
 
         if (activeWindowId === "notepad") {
-            if (setWindowTitle) setWindowTitle("📝", "Блокнот 98");
+            if (setWindowTitle) setWindowTitle("📝", `Блокнот 98 — ${notepadCurrentName}`);
+            const textVal = notepadCurrentText !== "" ? notepadCurrentText : (gs.pcNotes || "");
             root.innerHTML = `
-                <textarea id="pc-notepad-area" class="pc-notepad-area" placeholder="Запишіть сюди ваші плани, ціни чи нотатки...">${escapeHtml(gs.pcNotes || "")}</textarea>
-                <div style="display:flex;justify-content:flex-end;gap:6px;margin-top:8px">
-                    <button class="btn default" onclick="pcSaveNotes()" style="min-height:28px;padding:3px 14px;font-size:11px;font-weight:bold">💾 Зберегти нотатки</button>
+                <div style="display:flex;gap:6px;align-items:center;margin-bottom:6px;flex-wrap:wrap">
+                    <span style="font-size:11px;font-weight:bold">Ім'я файлу:</span>
+                    <input type="text" id="pc-notepad-fname" class="input-field" value="${escapeHtml(notepadCurrentName)}" style="max-width:210px;height:24px;font-size:11px">
+                    <button class="btn default" onclick="pcNotepadSaveAs()" style="min-height:24px;min-width:auto;padding:2px 9px;font-size:11px;font-weight:bold">💾 Зберегти як... (на Стіл)</button>
+                    <button class="btn" onclick="pcNotepadDownload()" style="min-height:24px;min-width:auto;padding:2px 9px;font-size:11px">⬇️ Скачати .txt</button>
                 </div>
+                <textarea id="pc-notepad-area" class="pc-notepad-area" placeholder="Пишіть текст, ідеї чи розрахунки...">${escapeHtml(textVal)}</textarea>
             `;
             return;
         }
@@ -198,24 +341,169 @@ export function createComputerController(deps) {
             return;
         }
 
+        if (activeWindowId === "paint") {
+            if (setWindowTitle) setWindowTitle("🎨", "Paint 98");
+            const palette = ["#000000","#ffffff","#000080","#d32f2f","#2e7d32","#f9a825","#008080","#8e24aa"];
+            root.innerHTML = `
+                <div style="display:flex;gap:6px;align-items:center;margin-bottom:6px;flex-wrap:wrap">
+                    <div style="display:flex;gap:3px">
+                        ${palette.map(c => `<button onclick="pcPaintColor('${c}')" style="width:20px;height:20px;background:${c};border:${paintColor === c ? "2px solid #ffeb3b" : "1px solid #444"};cursor:pointer"></button>`).join("")}
+                    </div>
+                    <input type="text" id="pc-paint-fname" class="input-field" value="малюнок.png" style="max-width:150px;height:24px;font-size:11px">
+                    <button class="btn default" onclick="pcPaintSaveAs()" style="min-height:24px;min-width:auto;padding:2px 9px;font-size:11px;font-weight:bold">🖼️ Зберегти як... (на Стіл)</button>
+                    <button class="btn" onclick="pcPaintDownload()" style="min-height:24px;min-width:auto;padding:2px 8px;font-size:11px">⬇️ Скачати .png</button>
+                    <button class="btn danger" onclick="pcPaintClear()" style="min-height:24px;min-width:auto;padding:2px 8px;font-size:11px">🧹 Очистити</button>
+                </div>
+                <canvas id="pc-paint-canvas" width="520" height="260" style="width:100%;max-width:520px;height:260px;background:#fff;border:2px inset #808080;touch-action:none;cursor:crosshair;display:block"></canvas>
+            `;
+            setTimeout(bindPaintCanvas, 0);
+            return;
+        }
+
+        if (activeWindowId === "daw") {
+            if (setWindowTitle) setWindowTitle("🎹", "KovelDAW 98 — Локальна музична студія");
+            const playing = isPlayingId("daw_editor");
+            const curStep = playing ? getActivePlayStep() : -1;
+
+            const rowsHtml = DAW_ROWS.map(row => {
+                const cells = Array.from({ length: DAW_STEPS }, (_, idx) => {
+                    const on = Boolean(dawPattern[row.id] && dawPattern[row.id][idx]);
+                    const isBeat = idx % 4 === 0;
+                    const activeCol = idx === curStep;
+                    return `<button class="daw-cell${on ? " on" : ""}${isBeat ? " beat" : ""}${activeCol ? " now" : ""}"
+                                style="${on ? `background:${row.color};border-color:#000` : ""}"
+                                onclick="pcDawToggle('${row.id}', ${idx})"></button>`;
+                }).join("");
+                return `<div class="daw-row"><span class="daw-row-lbl">${row.label}</span><div class="daw-cells">${cells}</div></div>`;
+            }).join("");
+
+            root.innerHTML = `
+                <div class="daw-toolbar">
+                    <button class="btn ${playing ? "danger" : "success"}" onclick="pcDawPlayToggle()" style="min-height:28px;min-width:auto;padding:2px 12px;font-size:11px;font-weight:bold">
+                        ${playing ? "⏹️ Стоп" : "▶️ Грати"}
+                    </button>
+                    <label style="font-size:11px;display:flex;align-items:center;gap:4px">
+                        BPM: <input type="number" id="daw-bpm-inp" min="70" max="180" value="${dawPattern.bpm}" onchange="pcDawSetBpm(this.value)" style="width:54px;height:24px;font-size:11px">
+                    </label>
+                    <input type="text" id="daw-title-inp" class="input-field" value="${escapeHtml(dawTrackTitle)}" oninput="pcDawSetTitle(this.value)" placeholder="Назва треку..." style="max-width:170px;height:24px;font-size:11px">
+                    <button class="btn" onclick="pcDawClear()" style="min-height:24px;min-width:auto;padding:2px 8px;font-size:11px">🧹 Очистити</button>
+                </div>
+                <div class="daw-grid-wrap">${rowsHtml}</div>
+                <div class="daw-actions-row">
+                    <button class="btn default" onclick="pcDawSaveAsDesktop()" style="min-height:28px;padding:3px 10px;font-size:11px;font-weight:bold">💾 Зберегти як... (.wav на Стіл)</button>
+                    <button class="btn" onclick="pcDawDownloadWav()" style="min-height:28px;padding:3px 10px;font-size:11px">⬇️ Скачати .WAV на ПК</button>
+                    <button class="btn success" onclick="pcDawPublish()" style="min-height:28px;padding:3px 12px;font-size:11px;font-weight:bold">🚀 Випустити в SoundKovel</button>
+                </div>
+            `;
+            return;
+        }
+
+        if (activeWindowId === "soundkovel") {
+            if (setWindowTitle) setWindowTitle("🎧", "SoundKovel — Релізи гравців");
+            const tracks = getAllTracks();
+            const listHtml = tracks.map(t => {
+                const playing = isPlayingId("track_" + t.id);
+                return `
+                    <div class="pc-list-row">
+                        <div>
+                            <div style="font-weight:bold;font-size:12px;color:#000080">🎵 ${escapeHtml(t.title)}</div>
+                            <div style="font-size:10px;color:#555">Автор: <b>${escapeHtml(t.author || "Гравець")}</b> • ${t.pattern?.bpm || 118} BPM • ❤️ ${Number(t.likes) || 0}</div>
+                        </div>
+                        <div style="display:flex;gap:4px;flex-wrap:wrap">
+                            <button class="btn ${playing ? "danger" : "success"}" onclick="pcTrackPlay('${escapeHtml(t.id)}')" style="min-height:24px;min-width:auto;padding:2px 8px;font-size:11px">${playing ? "⏹️ Стоп" : "▶️ Грати"}</button>
+                            <button class="btn" onclick="pcTrackLike('${escapeHtml(t.id)}')" style="min-height:24px;min-width:auto;padding:2px 7px;font-size:11px">❤️ ${Number(t.likes) || 0}</button>
+                            <button class="btn default" onclick="pcTrackSaveToDesktop('${escapeHtml(t.id)}')" style="min-height:24px;min-width:auto;padding:2px 8px;font-size:11px">💾 На Стіл</button>
+                            <button class="btn" onclick="pcTrackDownloadWav('${escapeHtml(t.id)}')" style="min-height:24px;min-width:auto;padding:2px 8px;font-size:11px">⬇️ .WAV</button>
+                        </div>
+                    </div>
+                `;
+            }).join("");
+
+            root.innerHTML = `
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:6px">
+                    <span style="font-size:11px;color:#333">Слухайте треки інших гравців і скачуйте їх собі на робочий стіл або в .WAV!</span>
+                    <button class="btn success" onclick="pcOpenWindow('daw')" style="min-height:26px;min-width:auto;padding:2px 10px;font-size:11px;font-weight:bold">🎹 Створити свій трек у DAW</button>
+                </div>
+                <div class="pc-list-box">${listHtml}</div>
+            `;
+            return;
+        }
+
+        if (activeWindowId && activeWindowId.startsWith("file:")) {
+            const fid = activeWindowId.slice(5);
+            const f = gs.pcFiles.find(x => x.id === fid);
+            if (!f) {
+                activeWindowId = null;
+                root.innerHTML = "";
+                return;
+            }
+            if (setWindowTitle) setWindowTitle(getFileIcon(f.type), f.name);
+
+            if (f.type === "txt") {
+                root.innerHTML = `
+                    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;flex-wrap:wrap;gap:6px">
+                        <span style="font-size:11px">Текстовий файл <b>${escapeHtml(f.name)}</b></span>
+                        <div style="display:flex;gap:5px">
+                            <button class="btn default" onclick="pcSaveOpenedTxt('${f.id}')" style="min-height:24px;padding:2px 9px;font-size:11px">💾 Зберегти</button>
+                            <button class="btn" onclick="pcDownloadDesktopFile('${f.id}')" style="min-height:24px;padding:2px 9px;font-size:11px">⬇️ Скачати .txt</button>
+                        </div>
+                    </div>
+                    <textarea id="pc-file-txt-edit" class="pc-notepad-area">${escapeHtml(String(f.content || ""))}</textarea>
+                `;
+            } else if (f.type === "img") {
+                root.innerHTML = `
+                    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+                        <span style="font-size:11px">Зображення <b>${escapeHtml(f.name)}</b></span>
+                        <button class="btn default" onclick="pcDownloadDesktopFile('${f.id}')" style="min-height:24px;padding:2px 9px;font-size:11px">⬇️ Скачати .png</button>
+                    </div>
+                    <div style="background:#fff;border:2px inset #808080;padding:6px;text-align:center">
+                        <img src="${f.content}" alt="${escapeHtml(f.name)}" style="max-width:100%;max-height:320px">
+                    </div>
+                `;
+            } else if (f.type === "audio") {
+                const playing = isPlayingId("file_" + f.id);
+                root.innerHTML = `
+                    <div style="background:#1c2228;color:#00ff66;padding:12px;border:2px inset #444;display:flex;flex-direction:column;gap:10px">
+                        <div style="font-family:'Courier New',monospace;font-size:12px">🎵 АУДІО-ФАЙЛ: ${escapeHtml(f.name)} (${f.content?.bpm || 118} BPM)</div>
+                        <div style="display:flex;gap:6px;flex-wrap:wrap">
+                            <button class="btn ${playing ? "danger" : "success"}" onclick="pcPlayDesktopAudio('${f.id}')" style="min-height:28px;padding:3px 14px;font-size:11px;font-weight:bold">${playing ? "⏹️ Стоп" : "▶️ Відтворити трек"}</button>
+                            <button class="btn default" onclick="pcDownloadDesktopFile('${f.id}')" style="min-height:28px;padding:3px 12px;font-size:11px">⬇️ Скачати як .WAV</button>
+                        </div>
+                    </div>
+                `;
+            }
+            return;
+        }
+
         root.innerHTML = "";
     }
 
+    // ===== Global Handlers =====
     window.pcOpenWindow = function (winId) {
+        stopPlayback();
         activeWindowId = winId;
         if (sfx && sfx.click) sfx.click();
         if (openComputerPage) openComputerPage();
         render();
     };
 
+    window.pcOpenFile = function (fileId) {
+        stopPlayback();
+        activeWindowId = "file:" + fileId;
+        if (sfx && sfx.click) sfx.click();
+        if (openComputerPage) openComputerPage();
+        render();
+    };
+
     window.pcCloseWindow = function () {
+        stopPlayback();
         activeWindowId = null;
         if (closeToDesktop) closeToDesktop();
         renderDesktopIcons();
     };
 
-    window.pcDragApp = function (ev, appId) {
-        if (ev && ev.dataTransfer) ev.dataTransfer.setData("text/plain", appId);
+    window.pcDragItem = function (ev, payload) {
+        if (ev && ev.dataTransfer) ev.dataTransfer.setData("text/plain", payload);
     };
 
     window.pcAllowDrop = function (ev) {
@@ -232,8 +520,9 @@ export function createComputerController(deps) {
     window.pcDropToTrash = function (ev) {
         ev.preventDefault();
         window.pcLeaveDrop();
-        const appId = ev && ev.dataTransfer ? ev.dataTransfer.getData("text/plain") : "";
-        if (appId) window.pcMoveToTrash(appId);
+        const raw = ev && ev.dataTransfer ? ev.dataTransfer.getData("text/plain") : "";
+        if (raw.startsWith("app:")) window.pcMoveToTrash(raw.slice(4));
+        else if (raw.startsWith("file:")) window.pcMoveFileToTrash(raw.slice(5));
     };
 
     window.pcMoveToTrash = async function (appId) {
@@ -243,14 +532,31 @@ export function createComputerController(deps) {
         gs.pcInstalledApps = gs.pcInstalledApps.filter(id => id !== appId);
         if (!gs.pcTrashApps.includes(appId)) gs.pcTrashApps.push(appId);
         if (activeWindowId === appId) {
+            stopPlayback();
             activeWindowId = null;
             if (closeToDesktop) closeToDesktop();
         }
-        if (sfx && sfx.click) sfx.click();
         render();
         await saveGame();
         const app = PC_APPS_CATALOG.find(a => a.id === appId);
         if (showToast && app) showToast(`🗑️ «${app.name}» переміщено в Корзину`);
+    };
+
+    window.pcMoveFileToTrash = async function (fileId) {
+        const gs = getGameState();
+        ensurePcState(gs);
+        const f = gs.pcFiles.find(x => x.id === fileId);
+        if (!f) return;
+        gs.pcFiles = gs.pcFiles.filter(x => x.id !== fileId);
+        gs.pcTrashFiles.push(f);
+        if (activeWindowId === "file:" + fileId) {
+            stopPlayback();
+            activeWindowId = null;
+            if (closeToDesktop) closeToDesktop();
+        }
+        render();
+        await saveGame();
+        if (showToast) showToast(`🗑️ Файл «${f.name}» переміщено в Корзину`);
     };
 
     window.pcRestoreFromTrash = async function (appId) {
@@ -261,8 +567,18 @@ export function createComputerController(deps) {
         if (sfx && sfx.win) sfx.win();
         render();
         await saveGame();
-        const app = PC_APPS_CATALOG.find(a => a.id === appId);
-        if (showToast && app) showToast(`↩️ «${app.name}» відновлено на робочий стіл`);
+    };
+
+    window.pcRestoreFileFromTrash = async function (fileId) {
+        const gs = getGameState();
+        ensurePcState(gs);
+        const f = gs.pcTrashFiles.find(x => x.id === fileId);
+        if (!f) return;
+        gs.pcTrashFiles = gs.pcTrashFiles.filter(x => x.id !== fileId);
+        gs.pcFiles.push(f);
+        if (sfx && sfx.win) sfx.win();
+        render();
+        await saveGame();
     };
 
     window.pcDeletePermanently = async function (appId) {
@@ -271,15 +587,21 @@ export function createComputerController(deps) {
         gs.pcTrashApps = gs.pcTrashApps.filter(id => id !== appId);
         render();
         await saveGame();
-        const app = PC_APPS_CATALOG.find(a => a.id === appId);
-        if (showToast && app) showToast(`🔥 «${app.name}» видалено з комп'ютера (можна встановити знову в AppShop)`);
+    };
+
+    window.pcDeleteFilePermanently = async function (fileId) {
+        const gs = getGameState();
+        ensurePcState(gs);
+        gs.pcTrashFiles = gs.pcTrashFiles.filter(x => x.id !== fileId);
+        render();
+        await saveGame();
     };
 
     window.pcEmptyTrash = async function () {
         const gs = getGameState();
         ensurePcState(gs);
-        if (!gs.pcTrashApps.length) return;
         gs.pcTrashApps = [];
+        gs.pcTrashFiles = [];
         render();
         await saveGame();
         if (showToast) showToast("🧺 Корзину очищено!");
@@ -298,24 +620,96 @@ export function createComputerController(deps) {
         if (showToast) showToast(`✅ Встановлено «${app.name}» на робочий стіл!`);
     };
 
-    window.pcSaveNotes = async function () {
+    // Notepad Save As & Download
+    window.pcNotepadSaveAs = async function () {
+        const area = document.getElementById("pc-notepad-area");
+        const fnEl = document.getElementById("pc-notepad-fname");
+        const txt = area ? area.value : "";
+        let fname = (fnEl && fnEl.value.trim()) ? fnEl.value.trim() : "нотатка.txt";
+        if (!fname.toLowerCase().endsWith(".txt")) fname += ".txt";
+        notepadCurrentText = txt;
+        notepadCurrentName = fname;
         const gs = getGameState();
-        ensurePcState(gs);
-        const el = document.getElementById("pc-notepad-area");
-        if (!el) return;
-        gs.pcNotes = el.value;
+        gs.pcNotes = txt;
+        saveFileToDesktop(fname, "txt", txt);
+        renderDesktopIcons();
         await saveGame();
-        if (showToast) showToast("💾 Нотатки Блокнота збережено!");
+        if (showToast) showToast(`💾 Збережено на робочий стіл як «${fname}»!`);
     };
 
+    window.pcNotepadDownload = function () {
+        const area = document.getElementById("pc-notepad-area");
+        const fnEl = document.getElementById("pc-notepad-fname");
+        const txt = area ? area.value : "";
+        let fname = (fnEl && fnEl.value.trim()) ? fnEl.value.trim() : "нотатка.txt";
+        if (!fname.toLowerCase().endsWith(".txt")) fname += ".txt";
+        downloadBlobFile(fname, new Blob([txt], { type: "text/plain;charset=utf-8" }));
+    };
+
+    window.pcSaveOpenedTxt = async function (fileId) {
+        const gs = getGameState();
+        ensurePcState(gs);
+        const f = gs.pcFiles.find(x => x.id === fileId);
+        const area = document.getElementById("pc-file-txt-edit");
+        if (!f || !area) return;
+        f.content = area.value;
+        await saveGame();
+        if (showToast) showToast(`💾 Файл «${f.name}» збережено!`);
+    };
+
+    // Paint 98 Save As & Download
+    window.pcPaintColor = function (c) {
+        paintColor = c;
+        const canvas = document.getElementById("pc-paint-canvas");
+        const dataUrl = canvas ? canvas.toDataURL("image/png") : null;
+        render();
+        if (dataUrl) {
+            setTimeout(() => {
+                const c2 = document.getElementById("pc-paint-canvas");
+                if (c2) {
+                    const img = new Image();
+                    img.onload = () => c2.getContext("2d").drawImage(img, 0, 0);
+                    img.src = dataUrl;
+                }
+            }, 10);
+        }
+    };
+
+    window.pcPaintClear = function () {
+        const canvas = document.getElementById("pc-paint-canvas");
+        if (!canvas) return;
+        const ctx = canvas.getContext("2d");
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+    };
+
+    window.pcPaintSaveAs = async function () {
+        const canvas = document.getElementById("pc-paint-canvas");
+        const fnEl = document.getElementById("pc-paint-fname");
+        if (!canvas) return;
+        let fname = (fnEl && fnEl.value.trim()) ? fnEl.value.trim() : "малюнок.png";
+        if (!fname.toLowerCase().endsWith(".png")) fname += ".png";
+        const dataUrl = canvas.toDataURL("image/png");
+        saveFileToDesktop(fname, "img", dataUrl);
+        renderDesktopIcons();
+        await saveGame();
+        if (showToast) showToast(`🖼️ Картинку збережено на робочий стіл як «${fname}»!`);
+    };
+
+    window.pcPaintDownload = function () {
+        const canvas = document.getElementById("pc-paint-canvas");
+        const fnEl = document.getElementById("pc-paint-fname");
+        if (!canvas) return;
+        let fname = (fnEl && fnEl.value.trim()) ? fnEl.value.trim() : "малюнок.png";
+        if (!fname.toLowerCase().endsWith(".png")) fname += ".png";
+        canvas.toBlob(blob => { if (blob) downloadBlobFile(fname, blob); }, "image/png");
+    };
+
+    // Calculator
     window.pcCalcPress = function (key) {
-        if (key === "C") {
-            calcDisplay = "0"; calcAcc = null; calcOp = null; calcFresh = true;
-        } else if (["+", "-", "*", "/"].includes(key)) {
-            calcAcc = parseFloat(calcDisplay) || 0;
-            calcOp = key;
-            calcFresh = true;
-        } else if (key === "=") {
+        if (key === "C") { calcDisplay = "0"; calcAcc = null; calcOp = null; calcFresh = true; }
+        else if (["+", "-", "*", "/"].includes(key)) { calcAcc = parseFloat(calcDisplay) || 0; calcOp = key; calcFresh = true; }
+        else if (key === "=") {
             if (calcOp !== null && calcAcc !== null) {
                 const cur = parseFloat(calcDisplay) || 0;
                 let res = cur;
@@ -331,6 +725,138 @@ export function createComputerController(deps) {
             else if (key !== "." || !calcDisplay.includes(".")) { calcDisplay += key; }
         }
         render();
+    };
+
+    // KovelDAW 98 Handlers
+    window.pcDawToggle = function (rowId, stepIdx) {
+        if (!dawPattern[rowId]) dawPattern[rowId] = new Array(DAW_STEPS).fill(0);
+        dawPattern[rowId][stepIdx] = dawPattern[rowId][stepIdx] ? 0 : 1;
+        render();
+    };
+
+    window.pcDawSetBpm = function (val) {
+        dawPattern.bpm = Math.max(70, Math.min(180, Number(val) || 118));
+        if (isPlayingId("daw_editor")) {
+            startPatternPlayback("daw_editor", dawPattern, () => { if (activeWindowId === "daw") render(); });
+        }
+    };
+
+    window.pcDawSetTitle = function (val) {
+        dawTrackTitle = String(val || "").slice(0, 40);
+    };
+
+    window.pcDawClear = function () {
+        DAW_ROWS.forEach(r => { dawPattern[r.id] = new Array(DAW_STEPS).fill(0); });
+        render();
+    };
+
+    window.pcDawPlayToggle = function () {
+        if (isPlayingId("daw_editor")) {
+            stopPlayback();
+            render();
+        } else {
+            startPatternPlayback("daw_editor", dawPattern, () => {
+                if (activeWindowId === "daw") render();
+            });
+        }
+    };
+
+    window.pcDawSaveAsDesktop = async function () {
+        let fname = (dawTrackTitle || "мій_трек").trim();
+        if (!fname.toLowerCase().endsWith(".wav")) fname += ".wav";
+        saveFileToDesktop(fname, "audio", JSON.parse(JSON.stringify(dawPattern)));
+        renderDesktopIcons();
+        await saveGame();
+        if (showToast) showToast(`🎵 Аудіо-трек збережено на робочий стіл як «${fname}»!`);
+    };
+
+    window.pcDawDownloadWav = function () {
+        let fname = (dawTrackTitle || "мій_трек").trim();
+        if (!fname.toLowerCase().endsWith(".wav")) fname += ".wav";
+        const wavBytes = renderPatternToWavBytes(dawPattern, 2);
+        downloadBlobFile(fname, new Blob([wavBytes], { type: "audio/wav" }));
+        if (showToast) showToast(`⬇️ Завантажено «${fname}»!`);
+    };
+
+    window.pcDawPublish = async function () {
+        if (!publishMusicTrack) return;
+        const title = (dawTrackTitle || "Без назви").trim().slice(0, 40);
+        await publishMusicTrack({
+            title,
+            author: getCurrentUser ? getCurrentUser() : "Гравець",
+            pattern: JSON.parse(JSON.stringify(dawPattern))
+        });
+        if (sfx && sfx.win) sfx.win();
+        if (showToast) showToast(`🚀 Трек «${title}» випущено в SoundKovel!`);
+        window.pcOpenWindow("soundkovel");
+    };
+
+    // SoundKovel Handlers
+    window.pcTrackPlay = function (trackId) {
+        const playKey = "track_" + trackId;
+        if (isPlayingId(playKey)) {
+            stopPlayback();
+            render();
+            return;
+        }
+        const t = getAllTracks().find(x => x.id === trackId);
+        if (!t || !t.pattern) return;
+        startPatternPlayback(playKey, t.pattern, null);
+        render();
+    };
+
+    window.pcTrackLike = async function (trackId) {
+        if (likeMusicTrack) await likeMusicTrack(trackId);
+        render();
+    };
+
+    window.pcTrackSaveToDesktop = async function (trackId) {
+        const t = getAllTracks().find(x => x.id === trackId);
+        if (!t || !t.pattern) return;
+        const fname = `${t.title}.wav`;
+        saveFileToDesktop(fname, "audio", JSON.parse(JSON.stringify(t.pattern)));
+        renderDesktopIcons();
+        await saveGame();
+        if (showToast) showToast(`🎵 Трек «${fname}» збережено на ваш робочий стіл!`);
+    };
+
+    window.pcTrackDownloadWav = function (trackId) {
+        const t = getAllTracks().find(x => x.id === trackId);
+        if (!t || !t.pattern) return;
+        const wavBytes = renderPatternToWavBytes(t.pattern, 2);
+        downloadBlobFile(`${t.title}.wav`, new Blob([wavBytes], { type: "audio/wav" }));
+    };
+
+    // Desktop File Audio Player & Universal File Download
+    window.pcPlayDesktopAudio = function (fileId) {
+        const playKey = "file_" + fileId;
+        if (isPlayingId(playKey)) {
+            stopPlayback();
+            render();
+            return;
+        }
+        const gs = getGameState();
+        const f = (gs.pcFiles || []).find(x => x.id === fileId);
+        if (!f || !f.content) return;
+        startPatternPlayback(playKey, f.content, null);
+        render();
+    };
+
+    window.pcDownloadDesktopFile = function (fileId) {
+        const gs = getGameState();
+        const f = (gs.pcFiles || []).find(x => x.id === fileId);
+        if (!f) return;
+        if (f.type === "txt") {
+            downloadBlobFile(f.name, new Blob([String(f.content || "")], { type: "text/plain;charset=utf-8" }));
+        } else if (f.type === "img") {
+            const a = document.createElement("a");
+            a.href = f.content;
+            a.download = f.name;
+            a.click();
+        } else if (f.type === "audio") {
+            const wavBytes = renderPatternToWavBytes(f.content, 2);
+            downloadBlobFile(f.name.endsWith(".wav") ? f.name : f.name + ".wav", new Blob([wavBytes], { type: "audio/wav" }));
+        }
     };
 
     return { render, renderDesktopIcons };

@@ -4,9 +4,9 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, maximum-scale=1.0, user-scalable=no">
 <meta name="version" content="7.0.0">
-<title>Win98 Work — Ковель Економіка SE v9.0.0</title>
+<title>Win98 Work — Ковель Економіка SE v9.1.0</title>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.min.css">
-<link rel="stylesheet" href="style.css?v=9.0.0">
+<link rel="stylesheet" href="style.css?v=9.1.0">
 <script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.min.js"></script>
 </head>
 <body>
@@ -38,7 +38,7 @@
     </div>
     <div class="status-bar">
         <div class="panel" id="auth-status">Система Windows 98 Second Edition готова</div>
-        <div class="panel small">v9.0.0 SE</div>
+        <div class="panel small">v9.1.0 SE</div>
     </div>
 </div>
 
@@ -99,11 +99,12 @@
 
         <!-- АКТИВНЕ ВІКНО ПРОГРАМИ НА РОБОЧОМУ СТОЛІ -->
         <div class="window os-window-shell" id="os-window-shell" style="display:none">
-            <div class="title-bar">
+            <div class="title-bar os-drag-handle" id="os-win-titlebar" ondblclick="toggleOsWindowMax()">
                 <span class="title-icon" id="os-win-icon">🖥️</span>
                 <span class="title-text" id="game-title">Win98 Work</span>
                 <div class="win-controls">
                     <button class="win-btn" onclick="closeOsWindow()" title="Згорнути на робочий стіл">_</button>
+                    <button class="win-btn" id="os-win-max-btn" onclick="toggleOsWindowMax()" title="Розгорнути / Звичайний розмір">□</button>
                     <button class="win-btn close-btn" onclick="closeOsWindow()" title="Закрити вікно">✕</button>
                 </div>
             </div>
@@ -199,7 +200,7 @@
             </div>
         </div>
 
-        <!-- ПОЛІТИКА, ВИБОРИ МЕРА ТА МІСЬКА КАЗНА М. КОВЕЛЬ (v9.0.0) -->
+        <!-- ПОЛІТИКА, ВИБОРИ МЕРА ТА МІСЬКА КАЗНА М. КОВЕЛЬ (v9.1.0) -->
         <div class="page" id="page-computer"><div id="computer-desktop-root"></div></div>
 
         <div class="page" id="page-politics">
@@ -619,7 +620,14 @@
     <!-- ПАНЕЛЬ ЗАВДАНЬ WINDOWS 98 -->
     <div class="os-taskbar">
         <button class="pc-start-btn" id="os-start-btn" onclick="toggleStartMenu()">⊞ Пуск</button>
-        <button class="pc-task-pill" onclick="closeOsWindow()" title="Показати робочий стіл">🖥️ Стіл</button>
+        <div class="os-quick-launch">
+            <button class="os-ql-btn" onclick="closeOsWindow()" title="Робочий стіл">🖥️</button>
+            <button class="os-ql-btn" onclick="switchPage('work')" title="Робота і Бізнес">💼</button>
+            <button class="os-ql-btn" onclick="switchPage('map')" title="Мапа Ковеля">🗺️</button>
+            <button class="os-ql-btn" onclick="switchPage('bank')" title="КовельБанк">🏦</button>
+            <button class="os-ql-btn" onclick="pcOpenWindow('daw')" title="KovelDAW 98">🎹</button>
+            <button class="os-ql-btn" onclick="pcOpenWindow('soundkovel')" title="SoundKovel">🎧</button>
+        </div>
         <div class="pc-taskbar-tabs" id="os-taskbar-active">
             <span class="pc-task-hint">Робочий стіл Windows 98 SE • Натисніть на будь-яку іконку</span>
         </div>
@@ -800,6 +808,6 @@
     </div>
 </div>
 
-<script type="module" src="app.js?v=9.0.0"></script>
+<script type="module" src="app.js?v=9.1.0"></script>
 </body>
 </html>

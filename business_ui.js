@@ -5,14 +5,14 @@ import {
     INDUSTRIAL_UPGRADES,
     STATE_BOT_CANDIDATES,
     MAX_BOT_QUOTA_PER_PLOT
-} from "./config.js?v=9.0.0";
+} from "./config.js?v=9.1.0";
 import {
     formatNumberFull,
     formatDuration,
     escapeHtml,
     countPlotBots,
     getBotMinWage
-} from "./economy.js?v=9.0.0";
+} from "./economy.js?v=9.1.0";
 
 export function renderSimpleBusinessCard({
     plot,
